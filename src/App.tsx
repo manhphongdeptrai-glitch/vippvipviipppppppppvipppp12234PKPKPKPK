@@ -1,0 +1,1287 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bot,
+  Camera,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  CircleDot,
+  Cpu,
+  Flame,
+  Grid,
+  Heart,
+  Map as MapIcon,
+  RotateCcw,
+  ScrollText,
+  Shield,
+  Skull,
+  Sparkles,
+  Square,
+  Sun,
+  Sword,
+  Users,
+  Video,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
+import { EquipmentDrawer } from './components/EquipmentDrawer';
+import { MinimapRadar } from './components/MinimapRadar';
+import { QuestDrawer } from './components/QuestDrawer';
+import { RosterModal } from './components/RosterModal';
+import { StudioInspectorModal } from './components/StudioInspectorModal';
+import { DEFAULT_APPEARANCE, INITIAL_INVENTORY, INITIAL_QUESTS } from './data/gameData';
+import { CHARACTER_DATABASE } from './engine/CharacterDatabase';
+import { GameEngine } from './engine/GameEngine';
+import { BattlefieldMapId } from './engine/MapManager';
+import { SKILL_GROUPS } from './engine/SkillDatabase';
+import {
+  CameraAnglePreset,
+  CameraMode,
+  FloatingDamage,
+  GraphicsQuality,
+  HeroAppearance,
+  HudSnapshot,
+  InventoryItem,
+  QuestItem,
+  SceneNodeSummary,
+  SkillGroupKey,
+  SpeechBubble,
+  TimeOfDay,
+  WeatherMode,
+} from './types/game';
+
+const CAMERA_ANGLE_OPTIONS: Array<{ id: CameraAnglePreset; label: string }> = [
+  { id: 'thirdPerson', label: 'TPS Chuẩn' },
+  { id: 'wide', label: 'Toàn Cảnh' },
+  { id: 'closeup', label: 'Cận Cảnh' },
+  { id: 'lowAngle', label: 'Góc Thấp' },
+  { id: 'highAngle', label: 'Trên Cao' },
+  { id: 'orbit', label: 'Quỹ Đạo' },
+  { id: 'tracking', label: 'Bám Đuổi' },
+  { id: 'skill', label: 'Chiêu Thức' },
+  { id: 'ultimate', label: 'Tối Thượng' },
+  { id: 'impact', label: 'Va Chạm' },
+];
+
+const WEATHER_LABELS: Record<WeatherMode, string> = {
+  clear: 'Quang Đãng',
+  ash: 'Bão Tro',
+  storm: 'Sấm Chớp',
+  eclipse: 'Huyết Nguyệt',
+};
+
+const INITIAL_CHAR = CHARACTER_DATABASE[0];
+
+const INITIAL_HUD: HudSnapshot = {
+  hp: INITIAL_CHAR.maxHp,
+  maxHp: INITIAL_CHAR.maxHp,
+  mp: INITIAL_CHAR.maxMp,
+  maxMp: INITIAL_CHAR.maxMp,
+  stamina: 100,
+  maxStamina: 100,
+  level: 1,
+  xp: 0,
+  xpToNext: 120,
+  gold: 120,
+  attackPower: INITIAL_CHAR.attackPower,
+  biome: 'citadel',
+  biomeLabel: 'Thành Trì Cổ Đại · CITADEL',
+  fps: 60,
+  drawCalls: 0,
+  triangles: 0,
+  isSoftwareGl: false,
+  comboStep: 0,
+  cooldowns: { flame: 0, frost: 0, storm: 0, aegis: 0, dodge: 0 },
+  characterId: INITIAL_CHAR.id,
+  characterName: INITIAL_CHAR.name,
+  characterClass: INITIAL_CHAR.charClass,
+  weaponLabel: INITIAL_CHAR.weapon,
+  autoBattle: false,
+  aiState: 'MANUAL',
+  activeSkillName: 'Sẵn sàng chiến đấu',
+  aliveTeamA: 15,
+  aliveTeamB: 15,
+  invasionWave: 1,
+  aliveMonsters: 16,
+  mapId: 'ancient_citadel',
+  mapName: 'Thành Trì Cổ Đại',
+  quickSkills: [],
+  activeSkillGroup: 'core',
+  activeSkillBanner: null,
+  totalSkillsPerHero: 60,
+  hpScalePercent: 520,
+  regenPerSec: INITIAL_CHAR.regenRate,
+  berserkOrbs: 2,
+  berserkActive: false,
+  berserkRemaining: 0,
+  targetFrame: null,
+  radarDots: [],
+  camYaw: Math.PI,
+  cameraMode: 'manual',
+  cameraAngle: 'thirdPerson',
+  weather: 'clear',
+  slowMoActive: false,
+  voiceLineText: null,
+  camFocusName: INITIAL_CHAR.name,
+  camAngleLabel: 'Vai Nhân Vật (TPS)',
+  camHotspotHeat: 0,
+  activeFighterCount: 30,
+  legionSoldierCount: 72,
+  streamSlots: [],
+  boss: {
+    active: false,
+    name: 'Ignis Rex — Chúa Tể Hắc Diện',
+    title: 'Giai Đoạn I · Hắc Diện Vương',
+    hp: 12500,
+    maxHp: 12500,
+    phase: 1,
+    defeated: false,
+  },
+  playerPos: { x: 0, y: 2, z: 120 },
+  playerImmortal: true,
+  dead: false,
+  victoryBanner: false,
+};
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [floatingDmgs, setFloatingDmgs] = useState<FloatingDamage[]>([]);
+  const [speechBubbles, setSpeechBubbles] = useState<SpeechBubble[]>([]);
+  const [appearance, setAppearance] = useState<HeroAppearance>(DEFAULT_APPEARANCE);
+  const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
+  const [quests, setQuests] = useState<QuestItem[]>(INITIAL_QUESTS);
+
+  const [quality, setQuality] = useState<GraphicsQuality>('high');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
+  const [muted, setMuted] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [webglLost, setWebglLost] = useState(false);
+
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+
+  const [openModal, setOpenModal] = useState<'none' | 'gear' | 'quests' | 'inspector' | 'roster' | 'maps'>('none');
+  const [sceneNodes, setSceneNodes] = useState<SceneNodeSummary[]>([]);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = window.setTimeout(() => setToastMsg(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [toastMsg]);
+
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+
+    const engine = new GameEngine(mount, DEFAULT_APPEARANCE, {
+      onHudUpdate: (snapshot) => setHud(snapshot),
+      onFloatingDamage: (dmg) => {
+        setFloatingDmgs((prev) => [...prev.slice(-14), dmg]);
+      },
+      onSpeechBubbles: (bubbles) => setSpeechBubbles(bubbles),
+      onEnemyDefeated: (kind, xp, gold, name) => {
+        showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
+        setQuests((prev) =>
+          prev.map((q) => {
+            if (q.completed || q.targetType !== kind) return q;
+            const nextCur = Math.min(q.required, q.current + 1);
+            return {
+              ...q,
+              current: nextCur,
+              completed: nextCur >= q.required,
+            };
+          }),
+        );
+      },
+      onWebGLContextLost: (lost) => setWebglLost(lost),
+    });
+
+    engineRef.current = engine;
+    setSceneNodes(engine.getSceneSummary());
+
+    return () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [showToast]);
+
+  useEffect(() => {
+    if (floatingDmgs.length === 0) return;
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      setFloatingDmgs((prev) => prev.filter((d) => now - d.createdAt < 850));
+    }, 150);
+    return () => window.clearInterval(id);
+  }, [floatingDmgs.length]);
+
+  useEffect(() => {
+    if (!recording) return;
+    setRecordSeconds(0);
+    const id = window.setInterval(() => {
+      setRecordSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'KeyH') {
+        setDockCollapsed((prev) => !prev);
+      } else if (e.code === 'Escape') {
+        setOpenModal('none');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    let bonusAtk = 0;
+    let bonusHp = 0;
+    inventory.forEach((item) => {
+      if (!item.equipped) return;
+      if (item.id === 'wpn-runeblade') bonusAtk += 14;
+      if (item.id === 'wpn-halberd') bonusAtk += 22;
+      if (item.id === 'wpn-katana') bonusAtk += 11;
+      if (item.id === 'wpn-voidstaff') bonusAtk += 18;
+      if (item.id === 'arm-vanguard') bonusHp += 40;
+      if (item.id === 'arm-paladin') bonusHp += 85;
+      if (item.id === 'arm-reaver') bonusHp += 120;
+      if (item.id === 'arm-battlemage') bonusHp += 55;
+    });
+    engine.setEquipmentStats(bonusAtk, bonusHp);
+  }, [inventory]);
+
+  const handleToggleRecord = useCallback(() => {
+    if (recording) {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+      setRecording(false);
+      return;
+    }
+
+    const canvas = engineRef.current?.getCanvasElement();
+    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      showToast('Trình duyệt hiện tại không hỗ trợ quay video WebGL trực tiếp');
+      return;
+    }
+
+    try {
+      const stream = canvas.captureStream(60);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+          ? 'video/webm;codecs=vp8'
+          : 'video/webm';
+
+      recordedChunksRef.current = [];
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+        recordedChunksRef.current = [];
+        stream.getTracks().forEach((t) => t.stop());
+        if (blob.size > 0) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `omega-realm-${Date.now()}.webm`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+          showToast('Đã xuất file video chiến đấu .webm thành công!');
+        }
+      };
+      recorder.start(250);
+      recorderRef.current = recorder;
+      setRecording(true);
+      showToast('Đang quay video 60fps — Nhấn Dừng để tải file .webm');
+    } catch {
+      showToast('Không thể khởi tạo bộ quay video trên thiết bị này');
+      setRecording(false);
+    }
+  }, [recording, showToast]);
+
+  const handleSetCameraMode = useCallback(
+    (mode: CameraMode) => {
+      engineRef.current?.setCameraMode(mode);
+      const labels: Record<CameraMode, string> = {
+        manual: 'Góc Quay Tự Do (Kéo chuột)',
+        hotspot: 'Đạo Diễn Điểm Nóng — Tự nhảy tới nơi đánh khốc liệt nhất',
+        character: 'Góc Quay Theo Từng Nhân Vật — Nhấn [ hoặc ] để đổi tướng',
+        multistream: 'Chế Độ 10 Luồng Song Song (5×2) — Sẵn sàng quay video!',
+      };
+      showToast(labels[mode]);
+    },
+    [showToast],
+  );
+
+  const handleUpdateAppearance = useCallback((patch: Partial<HeroAppearance>) => {
+    setAppearance((prev) => {
+      const next = { ...prev, ...patch };
+      engineRef.current?.setHeroAppearance(next);
+      return next;
+    });
+  }, []);
+
+  const handleEquipItem = useCallback(
+    (item: InventoryItem) => {
+      if (!item.applyKey) return;
+      const { slot, value, primaryColor, accentColor } = item.applyKey;
+      setInventory((prev) =>
+        prev.map((it) => {
+          if (it.category === item.category) {
+            return { ...it, equipped: it.id === item.id };
+          }
+          return it;
+        }),
+      );
+      handleUpdateAppearance({
+        [slot]: value,
+        ...(primaryColor ? { primaryColor } : {}),
+        ...(accentColor ? { accentColor } : {}),
+      } as Partial<HeroAppearance>);
+      showToast(`Đã trang bị: ${item.name}`);
+    },
+    [handleUpdateAppearance, showToast],
+  );
+
+  const handleUseConsumable = useCallback(
+    (item: InventoryItem) => {
+      if (item.quantity <= 0) return;
+      const kind = item.id === 'pot-hp' ? 'hp' : 'mp';
+      const used = engineRef.current?.usePotion(kind);
+      if (!used) {
+        showToast(kind === 'hp' ? 'Sinh lực đã đầy' : 'Năng lượng đã đầy');
+        return;
+      }
+      setInventory((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, quantity: Math.max(0, it.quantity - 1) } : it)),
+      );
+    },
+    [showToast],
+  );
+
+  const handleClaimQuest = useCallback(
+    (questId: string) => {
+      const q = quests.find((item) => item.id === questId);
+      if (!q || !q.completed || q.claimed) return;
+      setQuests((prev) => prev.map((item) => (item.id === questId ? { ...item, claimed: true } : item)));
+      engineRef.current?.audio.playVictoryFanfare();
+      showToast(`Hoàn thành nhiệm vụ "${q.title}" (+${q.rewardXp} XP · +${q.rewardGold} Vàng)`);
+    },
+    [quests, showToast],
+  );
+
+  const handleSelectCharacter = useCallback(
+    (charId: string) => {
+      engineRef.current?.switchCharacter(charId);
+      const found = CHARACTER_DATABASE.find((c) => c.id === charId);
+      if (found) showToast(`Đã xuất trận với ${found.name} (${found.charClass})`);
+    },
+    [showToast],
+  );
+
+  const handleSelectMap = useCallback(
+    (mapId: BattlefieldMapId) => {
+      engineRef.current?.switchMap(mapId);
+      if (engineRef.current) setSceneNodes(engineRef.current.getSceneSummary());
+      showToast(`Đã chuyển đại lục chiến trường mới`);
+    },
+    [showToast],
+  );
+
+  const activeQuestCount = useMemo(() => quests.filter((q) => !q.claimed).length, [quests]);
+  const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
+  const mpPct = Math.max(0, Math.min(100, (hud.mp / Math.max(1, hud.maxMp)) * 100));
+  const stamPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
+  const xpPct = Math.max(0, Math.min(100, (hud.xp / Math.max(1, hud.xpToNext)) * 100));
+  const bossPct = Math.max(0, Math.min(100, (hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100));
+  const targetPct = hud.targetFrame
+    ? Math.max(0, Math.min(100, (hud.targetFrame.hp / Math.max(1, hud.targetFrame.maxHp)) * 100))
+    : 0;
+
+  const hpPotCount = inventory.find((i) => i.id === 'pot-hp')?.quantity ?? 0;
+  const mpPotCount = inventory.find((i) => i.id === 'pot-mp')?.quantity ?? 0;
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#0b0e14]">
+      <div ref={mountRef} className="w-full h-full cursor-crosshair" />
+
+      {webglLost && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0b0e14] p-6 text-center">
+          <h2 className="font-display text-2xl font-bold text-[#f3d58a]">Kết nối đồ họa WebGL tạm gián đoạn</h2>
+          <p className="text-sm text-[#b9aa8a] mt-2 max-w-md">
+            Trình duyệt đã tạm dừng ngữ cảnh GPU. Hãy tải lại trang để khôi phục thế giới 3D.
+          </p>
+        </div>
+      )}
+
+      {/* 10-Stream Split-Screen Grid (5 columns x 2 rows) */}
+      {hud.cameraMode === 'multistream' && (
+        <div className="pointer-events-none fixed inset-0 z-10 grid grid-cols-5 grid-rows-2">
+          {hud.streamSlots.map((slot) => (
+            <div
+              key={slot.fighterId}
+              className="relative border border-[#c8a55b]/55 flex flex-col justify-between p-2"
+            >
+              <div className="flex items-start justify-between gap-1">
+                <div className="bg-[#0e0b08]/85 border border-[#8a7243]/60 rounded px-1.5 py-0.5 max-w-[78%]">
+                  <div className="flex items-center gap-1">
+                    <span
+                      className={`text-[9px] font-bold px-1 rounded ${
+                        slot.team === 'teamA' ? 'bg-sky-500/30 text-sky-200' : 'bg-rose-500/30 text-rose-200'
+                      }`}
+                    >
+                      #{slot.index}
+                    </span>
+                    <span className="text-[11px] font-bold text-[#f3d58a] truncate">{slot.name}</span>
+                  </div>
+                  <div className="text-[9px] text-[#cbb88f] truncate">{slot.charClass}</div>
+                </div>
+
+                <button
+                  onClick={() => engineRef.current?.focusFighterById(slot.fighterId)}
+                  className="pointer-events-auto px-1.5 py-0.5 rounded bg-[#1d1710]/90 hover:bg-[#312619] border border-[#c8a55b]/70 text-[9px] font-bold text-[#f3d58a]"
+                  title="Phóng to góc quay nhân vật này"
+                >
+                  Zoom
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5 bg-[#0e0b08]/85 border border-[#8a7243]/50 rounded px-1.5 py-1">
+                <div className="w-16 h-1.5 rounded-sm bg-[#1f1712] overflow-hidden shrink-0">
+                  <div
+                    className={`h-full ${slot.team === 'teamA' ? 'bg-sky-400' : 'bg-rose-500'}`}
+                    style={{ width: `${slot.hpPct}%` }}
+                  />
+                </div>
+                <span className="text-[9px] text-[#efe6cf] truncate">{slot.activeSkill}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Projected 3D Floating Damage & Vietnamese Combat Speech Bubbles */}
+      {hud.cameraMode !== 'multistream' && (
+        <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
+          {floatingDmgs.map((d) => {
+            const colorCls =
+              d.kind === 'crit'
+                ? 'text-amber-300 text-2xl font-extrabold'
+                : d.kind === 'magic'
+                  ? 'text-sky-300 text-lg font-bold'
+                  : d.kind === 'heal'
+                    ? 'text-emerald-400 text-lg font-bold'
+                    : d.kind === 'playerHit'
+                      ? 'text-rose-400 text-lg font-bold'
+                      : 'text-[#efe6cf] text-base font-bold';
+            return (
+              <div
+                key={d.id}
+                className={`absolute font-mono-tabular drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] -translate-x-1/2 -translate-y-1/2 transition-transform duration-500 ${colorCls}`}
+                style={{ left: d.x, top: d.y - 24 }}
+              >
+                {d.amount}
+              </div>
+            );
+          })}
+
+          {speechBubbles.map((b) => (
+            <div
+              key={b.id}
+              className={`absolute -translate-x-1/2 -translate-y-full px-2.5 py-1 rounded-lg border shadow-lg max-w-[210px] text-center ${
+                b.team === 'teamA'
+                  ? 'bg-[#101828]/92 border-sky-400/75 text-sky-100'
+                  : 'bg-[#2a1016]/92 border-rose-400/75 text-rose-100'
+              }`}
+              style={{ left: b.x, top: b.y }}
+            >
+              <div className="text-[9px] font-bold text-[#f3d58a] truncate">{b.speaker}</div>
+              <div className="text-[11px] font-bold leading-tight text-white">{b.text}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Main HUD (Hidden cleanly in Zen mode [H] for clean video recording) */}
+      {!dockCollapsed && (
+        <>
+          {/* Top-Left Silkroad Bronze-Gold Player Frame & 5-Orb Berserk Gauge */}
+          <div className="pointer-events-none fixed top-3.5 left-3.5 z-20 w-[336px] sro-panel rounded-lg p-3">
+            <div className="flex items-start gap-2.5">
+              <div className="shrink-0 w-10 h-10 rounded-full border-2 border-[#c8a55b] bg-[#1a140d] flex flex-col items-center justify-center shadow-inner">
+                <span className="text-[9px] leading-none text-[#b9aa8a]">Cấp</span>
+                <span className="font-mono-tabular text-sm font-bold leading-tight text-[#f3d58a]">{hud.level}</span>
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-display font-bold text-sm text-[#f3d58a] truncate">{hud.characterName}</span>
+                    {hud.playerImmortal && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-300/70 text-[9px] font-extrabold text-amber-200 shrink-0">
+                        BẤT TỬ
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono-tabular text-[11px] text-[#efe6cf] shrink-0">{hud.gold} Vàng</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#cbb88f] mt-0.5">
+                  <span className="truncate">
+                    {hud.characterClass} · {hud.mapName}
+                  </span>
+                  <span className="font-mono-tabular text-[10px] text-amber-200/90 shrink-0">{hud.aiState}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 5-Orb Silkroad Berserk (Hwan) Gauge */}
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5" aria-label={`Nộ khí ${hud.berserkOrbs}/5`}>
+                <span className="text-[10px] font-semibold text-[#d5c39c] mr-0.5">Hồn Nộ</span>
+                {[0, 1, 2, 3, 4].map((orbIdx) => {
+                  const lit = hud.berserkActive || orbIdx < hud.berserkOrbs;
+                  return (
+                    <span
+                      key={orbIdx}
+                      className={`inline-block w-3.5 h-3.5 rounded-full border transition-colors ${
+                        lit ? 'sro-orb-lit' : 'bg-[#0f0c09] border-[#6b5835]'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const ok = engineRef.current?.activateBerserk();
+                  if (ok) {
+                    showToast('CUỒNG NỘ BÙNG NỔ! Sát thương +35% · Tốc độ +22% trong 12s');
+                  } else if (!hud.berserkActive) {
+                    showToast(`Cần đủ 5 ngọc Hồn Nộ để kích hoạt [Tab] (hiện có ${hud.berserkOrbs}/5)`);
+                  }
+                }}
+                className={`pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold transition-colors whitespace-nowrap ${
+                  hud.berserkActive
+                    ? 'border-amber-300 bg-amber-600 text-white'
+                    : hud.berserkOrbs >= 5
+                      ? 'border-[#f3d58a] bg-[#8f291c] hover:bg-[#b23222] text-[#fff2cc]'
+                      : 'border-[#6b5835]/70 bg-[#1a1510] text-[#9f8f70] hover:text-[#d5c39c]'
+                }`}
+              >
+                <Flame className="w-3 h-3" />
+                {hud.berserkActive
+                  ? `Cuồng Nộ ${hud.berserkRemaining}s`
+                  : hud.berserkOrbs >= 5
+                    ? 'Kích Cuồng Nộ [Tab]'
+                    : 'Cuồng Nộ [Tab]'}
+              </button>
+            </div>
+
+            {/* Silkroad Crimson HP / Sapphire MP / Stamina Grooves */}
+            <div className="mt-2.5 space-y-1.5">
+              <div>
+                <div className="flex justify-between text-[11px] font-mono-tabular text-[#efe6cf] mb-0.5">
+                  <span>Sinh lực (+{hud.regenPerSec}/s)</span>
+                  <span>
+                    {hud.hp} / {hud.maxHp}
+                  </span>
+                </div>
+                <div className="h-2.5 w-full rounded-sm sro-groove overflow-hidden">
+                  <div className="h-full sro-hp-fill transition-all duration-150" style={{ width: `${hpPct}%` }} />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="flex justify-between text-[10px] font-mono-tabular text-[#c8d8ef] mb-0.5">
+                    <span>Nội lực</span>
+                    <span>
+                      {hud.mp}/{hud.maxMp}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-sm sro-groove overflow-hidden">
+                    <div className="h-full sro-mp-fill transition-all duration-150" style={{ width: `${mpPct}%` }} />
+                  </div>
+                </div>
+                <div>
+                  <div className="flex justify-between text-[10px] font-mono-tabular text-[#e5cf9b] mb-0.5">
+                    <span>Thể lực</span>
+                    <span>{hud.stamina}</span>
+                  </div>
+                  <div className="h-2 w-full rounded-sm sro-groove overflow-hidden">
+                    <div className="h-full sro-stam-fill transition-all duration-150" style={{ width: `${stamPct}%` }} />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-2 pt-2 border-t border-[#8a7243]/35 space-y-1 text-[11px]">
+              <div className="flex items-center justify-between text-[#cbb88f]">
+                <span>Tuyệt chiêu ({hud.totalSkillsPerHero} kỹ năng):</span>
+                <span className="font-semibold text-[#f3d58a] truncate max-w-[165px]">{hud.activeSkillName}</span>
+              </div>
+              <div className="flex items-center justify-between font-mono-tabular text-[#d9ccb2]">
+                <span>
+                  {hud.activeFighterCount} Tướng ({hud.aliveTeamA}v{hud.aliveTeamB}) · {hud.legionSoldierCount} Quân Đoàn
+                </span>
+                <span className="text-rose-300">
+                  Đợt {hud.invasionWave} · {hud.aliveMonsters} Quái
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-mono-tabular text-[#a99a7c]">
+                <span>ATK {hud.attackPower} · Đại lục 7km</span>
+                <span>{hud.fps} FPS</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Top-Center: Combat Camera Director + Video Recorder + Target/Boss Plate */}
+          <div className="pointer-events-none fixed top-3.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 max-w-[46vw]">
+            <div className="pointer-events-auto sro-panel rounded-lg px-2 py-1.5 flex flex-wrap items-center justify-center gap-1">
+              <button
+                onClick={() => handleSetCameraMode('manual')}
+                className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                  hud.cameraMode === 'manual'
+                    ? 'bg-[#c8a55b] text-[#140f09]'
+                    : 'bg-[#1c1610] text-[#d5c39c] hover:bg-[#2a2117]'
+                }`}
+              >
+                Tự Do
+              </button>
+              <button
+                onClick={() => handleSetCameraMode('hotspot')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                  hud.cameraMode === 'hotspot'
+                    ? 'bg-orange-500 text-slate-950'
+                    : 'bg-[#1c1610] text-[#d5c39c] hover:bg-[#2a2117]'
+                }`}
+              >
+                <Flame className="w-3 h-3" /> Điểm Nóng [C]
+              </button>
+
+              <div className="inline-flex items-center rounded bg-[#1c1610] border border-[#8a7243]/50 overflow-hidden">
+                <button
+                  onClick={() => engineRef.current?.cycleCameraTarget(-1)}
+                  className="px-1.5 py-1 hover:bg-[#2a2117] text-[#f3d58a]"
+                  title="Tướng trước ["
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => handleSetCameraMode('character')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    hud.cameraMode === 'character'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-[#d5c39c] hover:bg-[#2a2117]'
+                  }`}
+                >
+                  <Camera className="w-3 h-3" /> Góc Tướng
+                </button>
+                <button
+                  onClick={() => engineRef.current?.cycleCameraTarget(1)}
+                  className="px-1.5 py-1 hover:bg-[#2a2117] text-[#f3d58a]"
+                  title="Tướng tiếp ]"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <button
+                onClick={() => handleSetCameraMode(hud.cameraMode === 'multistream' ? 'manual' : 'multistream')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold transition-colors ${
+                  hud.cameraMode === 'multistream'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-[#1c1610] text-[#f3d58a] hover:bg-[#2a2117]'
+                }`}
+              >
+                <Grid className="w-3 h-3" /> 10 Luồng [M]
+              </button>
+
+              <button
+                onClick={handleToggleRecord}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                  recording
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'bg-[#2a1513] hover:bg-[#3f1e1a] border border-rose-500/50 text-rose-200'
+                }`}
+              >
+                {recording ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" />
+                    <span className="font-mono-tabular">Dừng ({formatDuration(recordSeconds)})</span>
+                  </>
+                ) : (
+                  <>
+                    <Video className="w-3 h-3" /> Quay Video
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* 10-Angle Camera Selector & Weather Switcher */}
+            <div className="pointer-events-auto sro-panel rounded-lg px-2 py-1 flex flex-wrap items-center justify-center gap-1">
+              <span className="text-[10px] font-semibold text-[#cbb88f] mr-0.5">Góc [N]:</span>
+              {CAMERA_ANGLE_OPTIONS.map((ang) => (
+                <button
+                  key={ang.id}
+                  onClick={() => engineRef.current?.setCameraAngle(ang.id)}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+                    hud.cameraAngle === ang.id
+                      ? 'bg-[#c8a55b] text-[#140f09]'
+                      : 'bg-[#1a1510] text-[#b9aa8a] hover:bg-[#2a2117] hover:text-[#f3d58a]'
+                  }`}
+                >
+                  {ang.label}
+                </button>
+              ))}
+              <button
+                onClick={() => engineRef.current?.cycleWeather()}
+                className="ml-1 px-2 py-0.5 rounded bg-[#182232] hover:bg-[#223047] border border-sky-400/40 text-[10px] font-semibold text-sky-200"
+                title="Đổi thời tiết [V]"
+              >
+                Thời tiết [V]: {WEATHER_LABELS[hud.weather]}
+              </button>
+              {hud.slowMoActive && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+                  SLOW-MO
+                </span>
+              )}
+            </div>
+
+            {hud.activeSkillBanner && (
+              <div
+                className={`sro-panel rounded-md px-4 py-1 text-center border ${
+                  hud.activeSkillBanner.isUltimate
+                    ? 'border-amber-300 bg-[#32150e]/95'
+                    : 'border-sky-400/70 bg-[#0f1a2b]/95'
+                }`}
+              >
+                <span className="text-[10px] uppercase tracking-wider text-[#cbb88f] mr-2">
+                  {hud.activeSkillBanner.isUltimate ? 'TUYỆT KỸ TỐI THƯỢNG' : 'THI TRIỂN SIÊU NHIÊN'}
+                </span>
+                <span className="font-display text-sm font-bold text-[#f3d58a]">{hud.activeSkillBanner.name}</span>
+              </div>
+            )}
+
+            {(hud.cameraMode === 'hotspot' || hud.cameraMode === 'character') && (
+              <div className="sro-panel rounded px-3 py-1 flex items-center gap-2 text-[11px]">
+                <CircleDot className="w-3 h-3 text-amber-400 shrink-0" />
+                <span className="font-bold text-[#f3d58a] truncate max-w-[160px]">{hud.camFocusName}</span>
+                <span className="text-[#cbb88f] truncate max-w-[200px]">· {hud.camAngleLabel}</span>
+                {hud.cameraMode === 'hotspot' && (
+                  <span className="font-mono-tabular text-[10px] text-orange-300 shrink-0">
+                    Nhiệt {hud.camHotspotHeat}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {hud.boss.active ? (
+              <div className="w-[min(420px,84vw)] sro-panel rounded-lg px-4 py-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-[#7c1d13] border border-[#f3d58a]/60 text-[10px] font-bold text-[#f3d58a] shrink-0">
+                      BOSS
+                    </span>
+                    <span className="font-display text-sm font-bold text-[#f3d58a] truncate">{hud.boss.name}</span>
+                  </div>
+                  <span className="text-[11px] text-[#cbb88f] shrink-0">{hud.boss.title}</span>
+                </div>
+                <div className="mt-1.5 h-2.5 w-full rounded-sm sro-groove overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-150 ${hud.boss.phase === 2 ? 'bg-red-500' : 'sro-hp-fill'}`}
+                    style={{ width: `${bossPct}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex justify-between text-[11px] font-mono-tabular text-[#cbb88f]">
+                  <span>
+                    {hud.boss.hp} / {hud.boss.maxHp}
+                  </span>
+                  <span>{Math.round(bossPct)}%</span>
+                </div>
+              </div>
+            ) : (
+              hud.targetFrame && (
+                <div className="w-[min(320px,78vw)] sro-panel rounded-lg px-3.5 py-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${
+                          hud.targetFrame.kind === 'boss'
+                            ? 'bg-[#7c1d13] border-[#f3d58a]/70 text-[#f3d58a]'
+                            : hud.targetFrame.kind === 'rival'
+                              ? 'bg-[#5c1623] border-rose-400/50 text-rose-200'
+                              : 'bg-[#4f2810] border-amber-400/50 text-amber-200'
+                        }`}
+                      >
+                        {hud.targetFrame.kind === 'boss'
+                          ? 'TRÙM'
+                          : hud.targetFrame.kind === 'rival'
+                            ? 'ĐỐI THỦ'
+                            : 'QUÁI'}
+                      </span>
+                      <span className="font-display text-xs font-bold text-[#f3d58a] truncate">
+                        {hud.targetFrame.name}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-[#b9aa8a] shrink-0">{hud.targetFrame.subtitle}</span>
+                  </div>
+                  <div className="mt-1 h-2 w-full rounded-sm sro-groove overflow-hidden">
+                    <div className="h-full sro-hp-fill transition-all duration-150" style={{ width: `${targetPct}%` }} />
+                  </div>
+                  <div className="mt-0.5 flex justify-between text-[10px] font-mono-tabular text-[#cbb88f]">
+                    <span>
+                      {hud.targetFrame.hp} / {hud.targetFrame.maxHp}
+                    </span>
+                    <span>{Math.round(targetPct)}%</span>
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+
+          {/* Top-Right Bronze Utility Bar + Circular Radar Minimap */}
+          <div className="pointer-events-none fixed top-3.5 right-3.5 z-20 flex flex-col items-end gap-2.5 max-w-[30vw]">
+            <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                onClick={() => {
+                  const next = !hud.autoBattle;
+                  engineRef.current?.setAutoBattle(next);
+                  showToast(next ? 'Auto Battle: ĐÃ BẬT — Nhân vật tự chiến đấu!' : 'Auto Battle: ĐÃ TẮT — Điều khiển thủ công');
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-bold transition-colors whitespace-nowrap ${
+                  hud.autoBattle
+                    ? 'border-emerald-300 bg-emerald-600 text-white'
+                    : 'border-[#8a7243] bg-[#181410]/95 hover:bg-[#272018] text-[#efe6cf]'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5" /> Auto [B]: {hud.autoBattle ? 'BẬT' : 'TẮT'}
+              </button>
+
+              <button
+                onClick={() => {
+                  const next = !hud.playerImmortal;
+                  engineRef.current?.setPlayerImmortal(next);
+                  showToast(
+                    next
+                      ? 'Bất Tử: ĐÃ BẬT — Nhân vật chính không thể gục ngã!'
+                      : 'Bất Tử: ĐÃ TẮT — Chế độ sinh tử bình thường',
+                  );
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-bold transition-colors whitespace-nowrap ${
+                  hud.playerImmortal
+                    ? 'border-amber-300 bg-[#6e4611] hover:bg-[#825416] text-amber-100'
+                    : 'border-[#8a7243] bg-[#181410]/95 hover:bg-[#272018] text-[#efe6cf]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" /> Bất Tử [I]: {hud.playerImmortal ? 'BẬT' : 'TẮT'}
+              </button>
+
+              <button
+                onClick={() => setOpenModal((m) => (m === 'roster' ? 'none' : 'roster'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243] bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#f3d58a] transition-colors whitespace-nowrap"
+              >
+                <Users className="w-3.5 h-3.5 text-[#f3d58a]" /> 5.000 Tướng
+              </button>
+
+              <button
+                onClick={() => setOpenModal((m) => (m === 'maps' ? 'none' : 'maps'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243] bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
+              >
+                <MapIcon className="w-3.5 h-3.5 text-amber-300" /> 10 Đại Lục
+              </button>
+
+              <button
+                onClick={() => {
+                  engineRef.current?.triggerInvasionWave();
+                  showToast('Cảnh báo: Đợt Quái Vật Mới đang đổ bộ khắp 5 chiến khu!');
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-rose-500/60 bg-[#2a1210]/95 hover:bg-[#3f1916] text-xs font-semibold text-rose-200 transition-colors whitespace-nowrap"
+              >
+                <Skull className="w-3.5 h-3.5 text-rose-400" /> Gọi Quái [G]
+              </button>
+
+              <button
+                onClick={() => setOpenModal((m) => (m === 'gear' ? 'none' : 'gear'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
+              >
+                <Shield className="w-3.5 h-3.5 text-sky-400" /> Trang Bị
+              </button>
+              <button
+                onClick={() => setOpenModal((m) => (m === 'quests' ? 'none' : 'quests'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
+              >
+                <ScrollText className="w-3.5 h-3.5 text-amber-300" /> Nhiệm Vụ ({activeQuestCount})
+              </button>
+              <button
+                onClick={() => {
+                  if (engineRef.current) setSceneNodes(engineRef.current.getSceneSummary());
+                  setOpenModal((m) => (m === 'inspector' ? 'none' : 'inspector'));
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
+              >
+                <Cpu className="w-3.5 h-3.5 text-emerald-400" /> Kiến Trúc
+              </button>
+              <button
+                onClick={() => {
+                  const next = !muted;
+                  setMuted(next);
+                  if (engineRef.current) {
+                    engineRef.current.audio.muted = next;
+                    engineRef.current.voice.setMuted(next);
+                  }
+                }}
+                className="p-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-[#efe6cf] transition-colors"
+                aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+              >
+                {muted ? <VolumeX className="w-4 h-4 text-[#9f8f70]" /> : <Volume2 className="w-4 h-4 text-[#f3d58a]" />}
+              </button>
+            </div>
+
+            {hud.cameraMode !== 'multistream' && (
+              <MinimapRadar
+                playerPos={hud.playerPos}
+                camYaw={hud.camYaw}
+                radarDots={hud.radarDots}
+                mapName={hud.mapName}
+              />
+            )}
+
+            {toastMsg && (
+              <div className="sro-panel rounded-md px-3 py-1.5 text-xs font-medium text-[#f3d58a] max-w-xs text-right">
+                {toastMsg}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {hud.victoryBanner && (
+        <div className="pointer-events-none fixed top-28 left-1/2 -translate-x-1/2 z-20 sro-panel rounded-lg px-6 py-3 text-center">
+          <div className="font-display text-lg font-bold text-[#f3d58a]">CHIẾN THẮNG IGNIS REX</div>
+          <div className="text-xs text-[#efe6cf] mt-0.5">
+            Chúa Tể Hắc Diện đã bị hạ gục · Kiểm tra Nhiệm Vụ để nhận thưởng
+          </div>
+        </div>
+      )}
+
+      {hud.dead && (
+        <div className="fixed inset-0 z-25 flex items-center justify-center bg-black/65">
+          <div className="sro-panel rounded-xl p-6 text-center max-w-sm">
+            <h2 className="font-display text-2xl font-bold text-rose-400">Chiến Binh Đã Ngã Xuống</h2>
+            <p className="text-xs text-[#cbb88f] mt-2">
+              Hồi sinh tại đại lục để tiếp tục chỉ huy 30 đại tướng và 72 quân đoàn.
+            </p>
+            <button
+              onClick={() => engineRef.current?.respawnPlayer()}
+              className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#9c1e16] hover:bg-[#bd261c] border border-[#f3d58a]/60 text-sm font-semibold text-[#fff4d6] transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" /> Hồi Sinh Ngay
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Silkroad Bronze-Gold Action Underbar & EXP Strip */}
+      <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[96vw]">
+        {hud.voiceLineText && !dockCollapsed && (
+          <div className="pointer-events-none mb-2 sro-panel rounded-md px-4 py-1.5 border border-amber-300/60 bg-[#110e0a]/95 text-center max-w-xl">
+            <span className="text-[10px] font-bold text-amber-300 mr-2">THOẠI CHIẾN TRƯỜNG:</span>
+            <span className="text-xs font-semibold text-white">{hud.voiceLineText}</span>
+          </div>
+        )}
+
+        <button
+          onClick={() => setDockCollapsed((c) => !c)}
+          className="mb-1 inline-flex items-center gap-1.5 px-3 py-0.5 rounded border border-[#8a7243]/80 bg-[#16120e]/95 text-[11px] font-medium text-[#d5c39c] hover:text-[#f3d58a] transition-colors"
+        >
+          {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          {dockCollapsed ? 'Hiện Giao Diện [H]' : 'Ẩn Giao Diện Quay Video [H]'}
+        </button>
+
+        {!dockCollapsed && (
+          <div className="sro-panel rounded-lg px-3 pt-2 pb-1.5 flex flex-col gap-1.5">
+            {/* 6-Group Skill Switcher Row + Q/E/R/T Supernatural Quick Shortcuts */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1 border-b border-[#8a7243]/35">
+              <div className="flex flex-wrap items-center gap-1">
+                {SKILL_GROUPS.map((grp) => (
+                  <button
+                    key={grp.key}
+                    onClick={() => engineRef.current?.setActiveSkillGroup(grp.key as SkillGroupKey)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${
+                      hud.activeSkillGroup === grp.key
+                        ? 'bg-[#c8a55b] text-[#140f09]'
+                        : 'bg-[#1c1610] text-[#cbb88f] hover:bg-[#2a2117]'
+                    }`}
+                  >
+                    {grp.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 text-[10px] text-[#cbb88f]">
+                <button
+                  onClick={() => engineRef.current?.triggerSkillSlot(31)}
+                  className="px-1.5 py-0.5 rounded bg-[#271811] hover:bg-[#3a2319] border border-orange-400/50 text-orange-200 font-semibold"
+                >
+                  [Q] Thiên Thạch
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerSkillSlot(38)}
+                  className="px-1.5 py-0.5 rounded bg-[#18172b] hover:bg-[#252444] border border-purple-400/50 text-purple-200 font-semibold"
+                >
+                  [E] Cổng KG
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerSkillSlot(45)}
+                  className="px-1.5 py-0.5 rounded bg-[#112233] hover:bg-[#1a344d] border border-sky-400/50 text-sky-200 font-semibold"
+                >
+                  [R] Thiên Hành
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerSkillSlot(60)}
+                  className="px-1.5 py-0.5 rounded bg-[#331a12] hover:bg-[#4d271b] border border-amber-300/60 text-amber-200 font-bold"
+                >
+                  [T] Hủy Diệt Thiên Hà
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => engineRef.current?.triggerPrimaryAttack()}
+                  className="px-2.5 py-1.5 rounded bg-[#231d16] hover:bg-[#332a20] border border-[#8a7243]/80 text-xs font-semibold text-[#f3d58a] inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Sword className="w-3.5 h-3.5 text-[#f3d58a]" /> Đánh [LMB]
+                </button>
+                <button
+                  onClick={() => engineRef.current?.tryDodge()}
+                  disabled={hud.cooldowns.dodge > 0}
+                  className="px-2.5 py-1.5 rounded bg-[#231d16] hover:bg-[#332a20] disabled:opacity-45 border border-[#8a7243]/60 text-xs font-medium text-[#efe6cf] whitespace-nowrap"
+                >
+                  Né [Shift]
+                </button>
+
+                {hud.quickSkills.map((sk, idx) => (
+                  <SkillBtn
+                    key={sk.slot}
+                    label={`${idx + 1}. ${sk.name}`}
+                    mpCost={sk.mpCost}
+                    cd={sk.cd}
+                    icon={
+                      idx === 5 ? (
+                        <Sparkles className="w-3.5 h-3.5 text-[#f3d58a]" />
+                      ) : idx % 2 === 0 ? (
+                        <Flame className="w-3.5 h-3.5 text-orange-400" />
+                      ) : (
+                        <Zap className="w-3.5 h-3.5 text-sky-400" />
+                      )
+                    }
+                    onClick={() => engineRef.current?.triggerSkillSlot(sk.slot)}
+                  />
+                ))}
+              </div>
+
+              <div className="h-6 w-px bg-[#8a7243]/40 hidden md:block" />
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  disabled={hpPotCount <= 0}
+                  onClick={() => {
+                    const item = inventory.find((i) => i.id === 'pot-hp');
+                    if (item) handleUseConsumable(item);
+                  }}
+                  className="px-2 py-1.5 rounded bg-[#361614] hover:bg-[#4d1e1b] disabled:opacity-40 border border-rose-500/45 text-xs font-medium text-rose-200 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Heart className="w-3 h-3 text-rose-400" /> HP ({hpPotCount})
+                </button>
+                <button
+                  disabled={mpPotCount <= 0}
+                  onClick={() => {
+                    const item = inventory.find((i) => i.id === 'pot-mp');
+                    if (item) handleUseConsumable(item);
+                  }}
+                  className="px-2 py-1.5 rounded bg-[#13233b] hover:bg-[#1b3254] disabled:opacity-40 border border-sky-500/45 text-xs font-medium text-sky-200 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  MP ({mpPotCount})
+                </button>
+              </div>
+
+              <div className="h-6 w-px bg-[#8a7243]/40 hidden md:block" />
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button
+                  onClick={() => engineRef.current?.teleportTo('citadel')}
+                  className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#efe6cf] whitespace-nowrap"
+                >
+                  Hoàng Thành
+                </button>
+                <button
+                  onClick={() => engineRef.current?.teleportTo('east')}
+                  className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#efe6cf] whitespace-nowrap"
+                >
+                  Đông Kiếm Đàn
+                </button>
+                <button
+                  onClick={() => engineRef.current?.teleportTo('west')}
+                  className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#efe6cf] whitespace-nowrap"
+                >
+                  Tây Pháo Đài
+                </button>
+                <button
+                  onClick={() => engineRef.current?.teleportTo('arena')}
+                  className="px-2 py-1 rounded bg-[#3a2612] hover:bg-[#4f3418] border border-[#c8a55b]/60 text-[#f3d58a] font-semibold whitespace-nowrap"
+                >
+                  Đấu Trường Boss
+                </button>
+                <button
+                  onClick={() => {
+                    const order: TimeOfDay[] = ['dawn', 'day', 'dusk', 'night'];
+                    const next = order[(order.indexOf(timeOfDay) + 1) % order.length];
+                    setTimeOfDay(next);
+                    engineRef.current?.setTimeOfDay(next);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#efe6cf] whitespace-nowrap"
+                >
+                  <Sun className="w-3 h-3 text-[#f3d58a]" />
+                  {timeOfDay === 'dawn'
+                    ? 'Bình Minh'
+                    : timeOfDay === 'day'
+                      ? 'Ban Ngày'
+                      : timeOfDay === 'dusk'
+                        ? 'Hoàng Hôn'
+                        : 'Ban Đêm'}
+                </button>
+                <button
+                  onClick={() => {
+                    const order: GraphicsQuality[] = ['high', 'medium', 'low'];
+                    const next = order[(order.indexOf(quality) + 1) % order.length];
+                    setQuality(next);
+                    engineRef.current?.setGraphicsQuality(next);
+                  }}
+                  className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#d5c39c] whitespace-nowrap"
+                >
+                  Đồ họa: {quality === 'high' ? 'Cao' : quality === 'medium' ? 'Trung' : 'Thấp'}
+                </button>
+              </div>
+            </div>
+
+            {/* Silkroad EXP Strip along Underbar bottom */}
+            <div className="flex items-center gap-2 pt-0.5">
+              <span className="font-mono-tabular text-[10px] text-[#f3d58a] shrink-0">EXP {Math.round(xpPct)}%</span>
+              <div className="flex-1 h-1.5 rounded-sm sro-groove overflow-hidden">
+                <div className="h-full sro-xp-fill transition-all duration-200" style={{ width: `${xpPct}%` }} />
+              </div>
+              <span className="font-mono-tabular text-[10px] text-[#b9aa8a] shrink-0">
+                {hud.xp}/{hud.xpToNext}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Drawers & Modals */}
+      <RosterModal
+        open={openModal === 'roster' || openModal === 'maps'}
+        initialTab={openModal === 'maps' ? 'maps' : 'heroes'}
+        activeCharacterId={hud.characterId}
+        activeMapId={hud.mapId}
+        onClose={() => setOpenModal('none')}
+        onSelectCharacter={handleSelectCharacter}
+        onCastSkill={(slot) => engineRef.current?.triggerSkillSlot(slot)}
+        onSelectMap={handleSelectMap}
+      />
+
+      <EquipmentDrawer
+        open={openModal === 'gear'}
+        onClose={() => setOpenModal('none')}
+        appearance={appearance}
+        inventory={inventory}
+        onEquipItem={handleEquipItem}
+        onUseConsumable={handleUseConsumable}
+        onUpdateAppearance={handleUpdateAppearance}
+      />
+
+      <QuestDrawer
+        open={openModal === 'quests'}
+        onClose={() => setOpenModal('none')}
+        quests={quests}
+        onClaimReward={handleClaimQuest}
+      />
+
+      <StudioInspectorModal
+        open={openModal === 'inspector'}
+        onClose={() => setOpenModal('none')}
+        hud={hud}
+        sceneNodes={sceneNodes}
+        onRegenerateSeed={(seed) => {
+          engineRef.current?.regenerateWorld(seed);
+          if (engineRef.current) setSceneNodes(engineRef.current.getSceneSummary());
+          showToast(`Đã tái tạo thế giới theo Seed #${seed}`);
+        }}
+      />
+    </div>
+  );
+}
+
+function SkillBtn({
+  label,
+  mpCost,
+  cd,
+  icon,
+  onClick,
+}: {
+  label: string;
+  mpCost: number;
+  cd: number;
+  icon: React.ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={cd > 0}
+      className="relative px-2.5 py-1.5 rounded bg-[#1b1610] hover:bg-[#2a2117] disabled:opacity-55 border border-[#8a7243]/75 text-xs font-medium text-[#efe6cf] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+    >
+      {icon}
+      <span>{cd > 0 ? `${cd.toFixed(1)}s` : label}</span>
+      {cd <= 0 && mpCost > 0 && (
+        <span className="font-mono-tabular text-[10px] text-sky-300">{mpCost}</span>
+      )}
+    </button>
+  );
+}

@@ -1,0 +1,214 @@
+export type GraphicsQuality = 'high' | 'medium' | 'low';
+export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
+export type BiomeId = 'citadel' | 'forest' | 'river' | 'ruins' | 'arena' | 'highlands';
+
+export type HelmStyle = 'knight' | 'valkyrie' | 'hood' | 'circlet' | 'hair';
+export type ArmorStyle = 'vanguard' | 'paladin' | 'reaver' | 'battlemage';
+export type WeaponStyle = 'runeblade' | 'halberd' | 'katana' | 'voidstaff';
+export type BootStyle = 'plate' | 'strider' | 'arcane';
+
+export interface HeroAppearance {
+  helm: HelmStyle;
+  armor: ArmorStyle;
+  weapon: WeaponStyle;
+  boots: BootStyle;
+  capeEnabled: boolean;
+  primaryColor: string;
+  accentColor: string;
+  skinColor: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: 'weapon' | 'armor' | 'helm' | 'consumable' | 'relic';
+  rarity: 'common' | 'rare' | 'epic' | 'legendary';
+  description: string;
+  statBonus: string;
+  equipped?: boolean;
+  quantity: number;
+  applyKey?: {
+    slot: 'weapon' | 'armor' | 'helm' | 'boots';
+    value: string;
+    primaryColor?: string;
+    accentColor?: string;
+  };
+}
+
+export interface QuestItem {
+  id: string;
+  title: string;
+  description: string;
+  targetType: 'wolf' | 'golem' | 'wraith' | 'boss';
+  current: number;
+  required: number;
+  rewardXp: number;
+  rewardGold: number;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export interface FloatingDamage {
+  id: number;
+  x: number;
+  y: number;
+  amount: number | string;
+  kind: 'normal' | 'crit' | 'magic' | 'heal' | 'playerHit';
+  createdAt: number;
+}
+
+export interface SkillCooldowns {
+  flame: number;
+  frost: number;
+  storm: number;
+  aegis: number;
+  dodge: number;
+}
+
+export type CameraMode = 'manual' | 'hotspot' | 'character' | 'multistream';
+
+export type CameraAnglePreset =
+  | 'thirdPerson'
+  | 'wide'
+  | 'closeup'
+  | 'lowAngle'
+  | 'highAngle'
+  | 'orbit'
+  | 'tracking'
+  | 'skill'
+  | 'ultimate'
+  | 'impact';
+
+export type WeatherMode = 'clear' | 'ash' | 'storm' | 'eclipse';
+
+export type SkillGroupKey = 'core' | 'elemental' | 'spacetime' | 'martial' | 'summon' | 'ultimate';
+
+export type VoiceProfile = 'male' | 'female' | 'elder' | 'assassin' | 'titan';
+
+export interface QuickSkillSnapshot {
+  slot: number;
+  name: string;
+  cd: number;
+  maxCd: number;
+  mpCost: number;
+  group: SkillGroupKey;
+  vfxType: string;
+}
+
+export interface RadarDot {
+  x: number;
+  z: number;
+  kind: 'ally' | 'rival' | 'monster' | 'boss';
+}
+
+export interface TargetFrameInfo {
+  name: string;
+  subtitle: string;
+  hp: number;
+  maxHp: number;
+  kind: 'rival' | 'monster' | 'boss';
+}
+
+export interface SpeechBubble {
+  id: number;
+  fighterId: string;
+  speaker: string;
+  team: 'teamA' | 'teamB';
+  text: string;
+  x: number;
+  y: number;
+  createdAt: number;
+}
+
+export interface StreamSlotInfo {
+  index: number;
+  fighterId: string;
+  name: string;
+  charClass: string;
+  team: 'teamA' | 'teamB';
+  hpPct: number;
+  activeSkill: string;
+  heat: number;
+}
+
+export interface HudSnapshot {
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  stamina: number;
+  maxStamina: number;
+  level: number;
+  xp: number;
+  xpToNext: number;
+  gold: number;
+  attackPower: number;
+  biome: BiomeId;
+  biomeLabel: string;
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  isSoftwareGl: boolean;
+  comboStep: number;
+  cooldowns: SkillCooldowns;
+  characterId: string;
+  characterName: string;
+  characterClass: string;
+  weaponLabel: string;
+  autoBattle: boolean;
+  aiState: string;
+  activeSkillName: string;
+  aliveTeamA: number;
+  aliveTeamB: number;
+  invasionWave: number;
+  aliveMonsters: number;
+  mapId: string;
+  mapName: string;
+  quickSkills: QuickSkillSnapshot[];
+  activeSkillGroup: SkillGroupKey;
+  activeSkillBanner: {
+    name: string;
+    group: SkillGroupKey;
+    isUltimate: boolean;
+  } | null;
+  totalSkillsPerHero: number;
+  hpScalePercent: number;
+  regenPerSec: number;
+  berserkOrbs: number;
+  berserkActive: boolean;
+  berserkRemaining: number;
+  targetFrame: TargetFrameInfo | null;
+  radarDots: RadarDot[];
+  camYaw: number;
+  cameraMode: CameraMode;
+  cameraAngle: CameraAnglePreset;
+  weather: WeatherMode;
+  slowMoActive: boolean;
+  voiceLineText: string | null;
+  camFocusName: string;
+  camAngleLabel: string;
+  camHotspotHeat: number;
+  activeFighterCount: number;
+  legionSoldierCount: number;
+  streamSlots: StreamSlotInfo[];
+  boss: {
+    active: boolean;
+    name: string;
+    title: string;
+    hp: number;
+    maxHp: number;
+    phase: 1 | 2;
+    defeated: boolean;
+  };
+  playerPos: { x: number; y: number; z: number };
+  playerImmortal: boolean;
+  dead: boolean;
+  victoryBanner: boolean;
+}
+
+export interface SceneNodeSummary {
+  name: string;
+  type: string;
+  childrenCount: number;
+  trianglesEstimate?: number;
+}
