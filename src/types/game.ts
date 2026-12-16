@@ -1,4 +1,4 @@
-export type GraphicsQuality = 'high' | 'medium' | 'low';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra' | 'cinematic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 export type BiomeId = 'citadel' | 'forest' | 'river' | 'ruins' | 'arena' | 'highlands';
 
@@ -204,6 +204,34 @@ export interface HudSnapshot {
   playerImmortal: boolean;
   dead: boolean;
   victoryBanner: boolean;
+  // ULTRA MOVEMENT GOD SYSTEM Telemetry
+  speedKmh: number;
+  altitudeMeters: number;
+  movementArchetypeId: string;
+  movementArchetypeName: string;
+  movementStateLabel: string;
+  movementSkillName: string;
+  movementComboChain: string[];
+  movementComboBanner: string | null;
+  isFlying: boolean;
+  isWaterRunning: boolean;
+  pursuitActive: boolean;
+  lockedTargetName: string | null;
+  motionBlurStrength: number;
+  movementCooldowns: number[];
+  gamepadConnected: boolean;
+  // COMBAT MOVEMENT REVOLUTION Telemetry
+  weaponStyleLabel: string;
+  combatMoveName: string | null;
+  dodgeCounterReady: boolean;
+  aerialComboCount: number;
+  // ULTRA CINEMATIC AUDIO DIRECTOR Telemetry
+  audioStateLabel: string;
+  musicMoodLabel: string;
+  activeAudioVoices: number;
+  audioUnlocked: boolean;
+  audioBpm: number;
+  audioReverbEnv: string;
 }
 
 export interface SceneNodeSummary {

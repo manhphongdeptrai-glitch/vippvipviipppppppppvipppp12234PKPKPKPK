@@ -541,12 +541,39 @@ export function createRenderPipeline(
       return;
     }
 
-    if (quality === 'high') {
+    if (quality === 'cinematic') {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+      renderer.shadowMap.enabled = true;
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.set(2048, 2048);
+      bloomEnabled = true;
+      if (bloomPass) {
+        bloomPass.strength = 0.52;
+        bloomPass.radius = 0.52;
+        bloomPass.threshold = 0.78;
+      }
+    } else if (quality === 'ultra') {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+      renderer.shadowMap.enabled = true;
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.set(1536, 1536);
+      bloomEnabled = true;
+      if (bloomPass) {
+        bloomPass.strength = 0.45;
+        bloomPass.radius = 0.46;
+        bloomPass.threshold = 0.82;
+      }
+    } else if (quality === 'high') {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
       renderer.shadowMap.enabled = true;
       sunLight.castShadow = true;
       sunLight.shadow.mapSize.set(1024, 1024);
       bloomEnabled = true;
+      if (bloomPass) {
+        bloomPass.strength = 0.38;
+        bloomPass.radius = 0.42;
+        bloomPass.threshold = 0.86;
+      }
     } else if (quality === 'medium') {
       renderer.setPixelRatio(1);
       renderer.shadowMap.enabled = true;

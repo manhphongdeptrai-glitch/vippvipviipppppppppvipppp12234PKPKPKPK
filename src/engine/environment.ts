@@ -522,7 +522,7 @@ export function createWorldEnvironment(
   group.add(grassInst);
 
   const setQuality = (quality: GraphicsQuality) => {
-    if (quality === 'high') {
+    if (quality === 'high' || quality === 'ultra' || quality === 'cinematic') {
       grassInst.count = gCount;
     } else if (quality === 'medium') {
       grassInst.count = Math.floor(gCount * 0.55);

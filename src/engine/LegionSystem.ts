@@ -133,7 +133,7 @@ export class LegionSystem {
     if (this.shieldInst.instanceColor) this.shieldInst.instanceColor.needsUpdate = true;
   }
 
-  public update(dt: number, elapsed: number) {
+  public update(dt: number, elapsed: number, onClash?: (x: number, y: number, z: number) => void) {
     this.frameParity = (this.frameParity + 1) & 1;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
@@ -191,11 +191,15 @@ export class LegionSystem {
           u.attackCd = 0.85 + Math.random() * 0.45;
           u.swingTimer = 0.25;
           best.hp -= 24 + Math.random() * 14;
+          const cx = (u.x + best.x) * 0.5;
+          const cy = u.y + 1.1;
+          const cz = (u.z + best.z) * 0.5;
+          onClash?.(cx, cy, cz);
           if (Math.random() < 0.28) {
             this.vfx.spawnBurst(
-              (u.x + best.x) * 0.5,
-              u.y + 1.1,
-              (u.z + best.z) * 0.5,
+              cx,
+              cy,
+              cz,
               u.team === 'teamA' ? 0x38bdf8 : 0xf97316,
               4,
               4.2,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BossAudioStage } from './AudioTypes';
 import { AudioKind } from './types_bridge';
 import { ARENA_CENTER, TerrainSystem } from './terrain';
 import { ProceduralTextureSet } from './textures';
@@ -45,7 +46,8 @@ export interface EnemyEntity {
 export interface EnemyCallbacks {
   onDamagePlayer: (amount: number, knockDir: THREE.Vector3) => void;
   onEnemyKilled: (enemy: EnemyEntity) => void;
-  onPlaySfx: (kind: AudioKind) => void;
+  onPlaySfx: (kind: AudioKind, worldPos?: THREE.Vector3) => void;
+  onBossAudio?: (stage: BossAudioStage, kind: EnemyKind, isBoss: boolean, worldPos: THREE.Vector3) => void;
 }
 
 export class EnemyManager {
@@ -718,7 +720,10 @@ export class EnemyManager {
         }
         if (playerAlive && distToPlayer < e.aggroRange) {
           e.state = 'chase';
-          if (e.kind === 'boss') cb.onPlaySfx('roar');
+          if (e.kind === 'boss') {
+            cb.onBossAudio?.('awakening', e.kind, true, e.pos);
+            cb.onPlaySfx('roar', e.pos);
+          }
         }
       } else if (e.state === 'chase') {
         e.yaw = Math.atan2(dx, dz);
@@ -731,6 +736,7 @@ export class EnemyManager {
           e.state = 'windup';
           e.stateTimer = e.pendingSkill === 'volley' ? 0.65 : 1.1;
           e.specialCooldown = e.phase === 2 ? 4.2 : 6.0;
+          cb.onBossAudio?.('charge', e.kind, true, e.pos);
 
           if (e.pendingSkill === 'slam') {
             this.vfx.spawnTelegraph(e.pos.x, e.pos.y, e.pos.z, 8.5, e.stateTimer, 0xef4444);
@@ -743,6 +749,7 @@ export class EnemyManager {
             e.stateTimer = e.kind === 'wolf' ? 0.32 : e.kind === 'boss' ? 0.68 : 0.48;
             e.pendingSkill = 'cleave';
             e.pendingTarget.copy(playerPos);
+            cb.onBossAudio?.('attack', e.kind, e.kind === 'boss', e.pos);
             if (e.kind === 'boss') {
               this.vfx.spawnTelegraph(
                 e.pos.x + Math.sin(e.yaw) * 2.5,
@@ -771,6 +778,7 @@ export class EnemyManager {
 
           if (e.kind === 'wraith' || e.pendingSkill === 'volley') {
             const count = e.kind === 'boss' ? 3 : 1;
+            cb.onBossAudio?.('special', e.kind, e.kind === 'boss', e.pos);
             for (let k = 0; k < count; k++) {
               const spread = (k - (count - 1) / 2) * 0.24;
               const ang = e.yaw + spread;
@@ -791,7 +799,8 @@ export class EnemyManager {
             this.vfx.spawnGroundCrack(e.pos.x, e.pos.y, e.pos.z, 7.5, true);
             this.vfx.spawnDebrisDust(e.pos.x, e.pos.y, e.pos.z, 5.5, 14);
             this.vfx.spawnBurst(e.pos.x, e.pos.y + 0.5, e.pos.z, 0xff6b2b, 28, 9, 1.4);
-            cb.onPlaySfx('flame');
+            cb.onBossAudio?.(e.phase === 2 ? 'ultimate' : 'special', e.kind, true, e.pos);
+            cb.onPlaySfx('flame', e.pos);
             if (distToPlayer < 8.5) {
               this.tmpVec.set(dx, 0, dz).normalize();
               cb.onDamagePlayer(e.attackDamage * 1.35, this.tmpVec);
@@ -802,7 +811,8 @@ export class EnemyManager {
             const ty = this.terrain.getHeightAt(tx, tz);
             this.vfx.spawnLightningBolt(tx, ty, tz, 0xc084fc);
             this.vfx.spawnShockwave(tx, ty, tz, 0xc084fc, 0.5, 4.5, 0.4);
-            cb.onPlaySfx('storm');
+            cb.onBossAudio?.('ultimate', e.kind, true, e.pendingTarget);
+            cb.onPlaySfx('storm', e.pendingTarget);
             if (Math.hypot(playerPos.x - tx, playerPos.z - tz) < 4.2) {
               this.tmpVec.set(playerPos.x - tx, 0, playerPos.z - tz).normalize();
               cb.onDamagePlayer(e.attackDamage * 1.4, this.tmpVec);

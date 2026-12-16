@@ -68,13 +68,13 @@ export function createTerrainSystem(
 
   const bridgeXs = [-680, 0, 680];
 
-  const getHeightAt = (x: number, z: number): number => {
-    // Continental rolling elevation + dramatic ridgelines, valleys & mid-scale cliffs
+  const computeAnalyticalHeight = (x: number, z: number): number => {
+    // Continental rolling elevation + dramatic ridgelines, valleys & mid-scale hills
     const nMacro = noise2D(x * 0.0014, z * 0.0014) * 20.0 * hScale;
     const nRidgeRaw = 1.0 - Math.abs(noise2D(x * 0.0026 + 3.1, z * 0.0026 - 1.7));
     const nRidge = Math.pow(Math.max(0, nRidgeRaw), 2.1) * 24.0 * hScale;
-    const nMid = noise2D(x * 0.0058, z * 0.0058) * 7.5 * hScale;
-    const nDetail = detailNoise2D(x * 0.02, z * 0.02) * 2.1 * hScale;
+    const nMid = noise2D(x * 0.0052, z * 0.0052) * 7.0 * hScale;
+    const nDetail = detailNoise2D(x * 0.0085, z * 0.0085) * 1.6 * hScale;
     const valleyCarve = Math.max(0, -noise2D(x * 0.0032 - 5.2, z * 0.0032 + 4.4)) * 7.5 * hScale;
     let h = nMacro + nRidge + nMid + nDetail - valleyCarve + 2.4;
 
@@ -181,13 +181,13 @@ export function createTerrainSystem(
     }
   };
 
-  const isWaterAt = (x: number, z: number): boolean => {
-    if (mapConfig?.waterEnabled === false) return false;
-    return getHeightAt(x, z) < WATER_LEVEL - 0.15;
-  };
+  // High-detail continental mesh (192x192) with exact O(1) barycentric triangle height cache
+  const segments = 192;
+  const gridW = segments + 1;
+  const halfWorld = WORLD_SIZE * 0.5;
+  const cellStep = WORLD_SIZE / segments;
+  const vertexHeights = new Float32Array(gridW * gridW);
 
-  // Balanced high-detail continental mesh (136x136 = 37k tris, ~58% faster vertex/fragment throughput)
-  const segments = 136;
   const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
   geometry.rotateX(-Math.PI / 2);
 
@@ -207,8 +207,9 @@ export function createTerrainSystem(
   for (let i = 0; i < count; i++) {
     const x = posAttr.getX(i);
     const z = posAttr.getZ(i);
-    const y = getHeightAt(x, z);
+    const y = computeAnalyticalHeight(x, z);
     posAttr.setY(i, y);
+    vertexHeights[i] = y;
 
     const biome = getBiomeAt(x, z);
     const mNoise = detailNoise2D(x * 0.012, z * 0.012) * 0.5 + 0.5;
@@ -238,6 +239,71 @@ export function createTerrainSystem(
 
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
+
+  // Exact barycentric height on the rendered PlaneGeometry triangles + walkable bridge/altar decks
+  const getMeshHeightAt = (x: number, z: number): number => {
+    const gx = Math.max(0, Math.min(segments - 0.0001, (x + halfWorld) / cellStep));
+    const gz = Math.max(0, Math.min(segments - 0.0001, (z + halfWorld) / cellStep));
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    const u = gx - ix;
+    const v = gz - iz;
+
+    const idxA = iz * gridW + ix;
+    const idxB = (iz + 1) * gridW + ix;
+    const idxC = idxB + 1;
+    const idxD = idxA + 1;
+
+    const ha = vertexHeights[idxA];
+    const hb = vertexHeights[idxB];
+    const hc = vertexHeights[idxC];
+    const hd = vertexHeights[idxD];
+
+    if (u + v <= 1) {
+      return ha * (1 - u - v) + hd * u + hb * v;
+    }
+    return hb * (1 - u) + hc * (u + v - 1) + hd * (1 - v);
+  };
+
+  const eastAltarBaseY = getMeshHeightAt(EAST_SANCTUARY_CENTER.x, EAST_SANCTUARY_CENTER.y);
+  const westBastionBaseY = getMeshHeightAt(WEST_FORTRESS_CENTER.x, WEST_FORTRESS_CENTER.y);
+
+  const getHeightAt = (x: number, z: number): number => {
+    let h = getMeshHeightAt(x, z);
+
+    // Crystal Bridge Decks (top surface at y = 4.02, ends ramped smoothly)
+    for (let b = 0; b < bridgeXs.length; b++) {
+      const bx = bridgeXs[b];
+      if (Math.abs(x - bx) <= 7.65) {
+        const dz = Math.abs(z - riverCenterZ(bx));
+        if (dz <= 28.5) {
+          const ramp = 1 - smoothstep(24.5, 28.5, dz);
+          h = Math.max(h, THREE.MathUtils.lerp(h, 4.02, ramp));
+        }
+      }
+    }
+
+    // Eastern Sky-Sword Altar Deck
+    const dEast = Math.hypot(x - EAST_SANCTUARY_CENTER.x, z - EAST_SANCTUARY_CENTER.y);
+    if (dEast < 21.5) {
+      const ramp = 1 - smoothstep(17.5, 21.5, dEast);
+      h = Math.max(h, THREE.MathUtils.lerp(h, eastAltarBaseY + 1.72, ramp));
+    }
+
+    // Western Siege Bastion Deck
+    const dWest = Math.hypot(x - WEST_FORTRESS_CENTER.x, z - WEST_FORTRESS_CENTER.y);
+    if (dWest < 23.5) {
+      const ramp = 1 - smoothstep(19.5, 23.5, dWest);
+      h = Math.max(h, THREE.MathUtils.lerp(h, westBastionBaseY + 2.12, ramp));
+    }
+
+    return h;
+  };
+
+  const isWaterAt = (x: number, z: number): boolean => {
+    if (mapConfig?.waterEnabled === false) return false;
+    return getMeshHeightAt(x, z) < WATER_LEVEL - 0.15;
+  };
 
   const mesh = new THREE.Mesh(geometry, materials.terrain);
   mesh.receiveShadow = true;

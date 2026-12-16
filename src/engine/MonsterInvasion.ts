@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BossAudioStage } from './AudioTypes';
 import { DamageableTarget, FactionTeam } from './CombatSystem';
 import { SolidObstacle } from './environment';
 import { SkillEffectType } from './SkillDatabase';
@@ -61,6 +62,7 @@ export interface InvasionMonster {
   deathFadeTimer: number;
   xpReward: number;
   goldReward: number;
+  skyWhistlePlayed?: boolean;
 }
 
 interface MonsterSpec {
@@ -105,8 +107,9 @@ export interface InvasionCallbacks {
     attackerTeam: FactionTeam,
   ) => void;
   onMonsterKilled: (monster: InvasionMonster) => void;
-  onPlaySfx: (kind: AudioKind | 'hit' | 'crit') => void;
+  onPlaySfx: (kind: AudioKind | 'hit' | 'crit', worldPos?: THREE.Vector3) => void;
   onLandImpact: (x: number, y: number, z: number, isBoss: boolean) => void;
+  onBossAudio?: (stage: BossAudioStage, kind: InvasionMonsterKind, isBoss: boolean, worldPos: THREE.Vector3) => void;
 }
 
 export class MonsterInvasionManager {
@@ -541,6 +544,10 @@ export class MonsterInvasionManager {
         m.velY -= 26 * dt;
         m.pos.y += m.velY * dt;
         m.bodyGroup.rotation.x = 0.25;
+        if (!m.skyWhistlePlayed && m.pos.y - groundY < 18) {
+          m.skyWhistlePlayed = true;
+          cb.onBossAudio?.('sky_drop', m.kind, m.isBoss, m.pos);
+        }
         if (m.pos.y <= groundY) {
           m.pos.y = groundY;
           m.velY = 0;
@@ -626,10 +633,12 @@ export class MonsterInvasionManager {
             m.stateTimer = 0.55;
             m.specialCooldown = m.isBoss ? 4.5 : 7.0;
             this.vfx.spawnTelegraph(m.pos.x, m.pos.y, m.pos.z, m.isBoss ? 6.8 : 4.0, 0.55, 0xef4444);
+            cb.onBossAudio?.('charge', m.kind, m.isBoss, m.pos);
           } else if (bestDist <= m.attackRange + nearest.radius * 0.5) {
             if (m.attackCooldown <= 0) {
               m.state = 'windup';
               m.stateTimer = 0.38;
+              cb.onBossAudio?.('attack', m.kind, m.isBoss, m.pos);
             }
           } else {
             const spd = m.moveSpeed * (m.slowTimer > 0 ? 0.5 : 1.0);
@@ -679,7 +688,8 @@ export class MonsterInvasionManager {
             const radius = m.isBoss ? 6.8 : 4.2;
             this.vfx.spawnShockwave(m.pos.x, m.pos.y, m.pos.z, m.isBoss ? 0xe11d48 : 0xf97316, 0.8, radius, 0.5);
             this.vfx.spawnBurst(m.pos.x, m.pos.y + 1.0, m.pos.z, 0xff5722, 22, 8, 1.1);
-            cb.onPlaySfx(m.kind === 'ice_monster' ? 'frost' : 'flame');
+            cb.onBossAudio?.(m.isBoss ? 'ultimate' : 'special', m.kind, m.isBoss, m.pos);
+            cb.onPlaySfx(m.kind === 'ice_monster' ? 'frost' : 'flame', m.pos);
             for (let t = 0; t < targets.length; t++) {
               const tg = targets[t];
               if (tg.dead || tg.team === 'monster') continue;

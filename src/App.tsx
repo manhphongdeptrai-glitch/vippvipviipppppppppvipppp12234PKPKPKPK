@@ -16,6 +16,7 @@ import {
   ScrollText,
   Shield,
   Skull,
+  Sliders,
   Sparkles,
   Square,
   Sun,
@@ -24,18 +25,30 @@ import {
   Video,
   Volume2,
   VolumeX,
+  Wind,
   Zap,
 } from 'lucide-react';
+import { AudioSettingsModal } from './components/AudioSettingsModal';
 import { EquipmentDrawer } from './components/EquipmentDrawer';
 import { MinimapRadar } from './components/MinimapRadar';
+import { MovementGodModal } from './components/MovementGodModal';
 import { QuestDrawer } from './components/QuestDrawer';
 import { RosterModal } from './components/RosterModal';
+import { SkillLibraryModal } from './components/SkillLibraryModal';
 import { StudioInspectorModal } from './components/StudioInspectorModal';
 import { DEFAULT_APPEARANCE, INITIAL_INVENTORY, INITIAL_QUESTS } from './data/gameData';
+import { AudioSettings, DEFAULT_AUDIO_SETTINGS } from './engine/AudioTypes';
 import { CHARACTER_DATABASE } from './engine/CharacterDatabase';
 import { GameEngine } from './engine/GameEngine';
 import { BattlefieldMapId } from './engine/MapManager';
-import { SKILL_GROUPS } from './engine/SkillDatabase';
+import {
+  DEFAULT_MOVEMENT_KEYBINDS,
+  MovementActionKey,
+  MovementArchetypeId,
+  MovementKeybinds,
+  MovementSkillDefinition,
+} from './engine/MovementCore';
+import { SKILL_GROUPS, SKILLS_PER_CHARACTER } from './engine/SkillDatabase';
 import {
   CameraAnglePreset,
   CameraMode,
@@ -110,7 +123,7 @@ const INITIAL_HUD: HudSnapshot = {
   quickSkills: [],
   activeSkillGroup: 'core',
   activeSkillBanner: null,
-  totalSkillsPerHero: 60,
+  totalSkillsPerHero: SKILLS_PER_CHARACTER,
   hpScalePercent: 520,
   regenPerSec: INITIAL_CHAR.regenRate,
   berserkOrbs: 2,
@@ -143,6 +156,31 @@ const INITIAL_HUD: HudSnapshot = {
   playerImmortal: true,
   dead: false,
   victoryBanner: false,
+  speedKmh: 0,
+  altitudeMeters: 0,
+  movementArchetypeId: 'NinjaShinobi',
+  movementArchetypeName: 'Ảnh Nhẫn Vô Hình',
+  movementStateLabel: 'ĐI BỘ',
+  movementSkillName: 'Sẵn sàng',
+  movementComboChain: [],
+  movementComboBanner: null,
+  isFlying: false,
+  isWaterRunning: false,
+  pursuitActive: false,
+  lockedTargetName: null,
+  motionBlurStrength: 0,
+  movementCooldowns: [],
+  gamepadConnected: false,
+  weaponStyleLabel: 'Thần Kiếm Cổ Ngữ',
+  combatMoveName: null,
+  dodgeCounterReady: false,
+  aerialComboCount: 0,
+  audioStateLabel: 'Thám Hiểm',
+  musicMoodLabel: 'Thanh Bình Cổ Đại',
+  activeAudioVoices: 0,
+  audioUnlocked: false,
+  audioBpm: 88,
+  audioReverbEnv: 'outdoor',
 };
 
 function formatDuration(sec: number): string {
@@ -173,7 +211,14 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
 
-  const [openModal, setOpenModal] = useState<'none' | 'gear' | 'quests' | 'inspector' | 'roster' | 'maps'>('none');
+  const [openModal, setOpenModal] = useState<
+    'none' | 'gear' | 'quests' | 'inspector' | 'roster' | 'maps' | 'skills' | 'movement' | 'audio'
+  >('none');
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO_SETTINGS);
+  const [movementKeybinds, setMovementKeybinds] = useState<MovementKeybinds>({
+    ...DEFAULT_MOVEMENT_KEYBINDS,
+    sprint: 'ShiftLeft',
+  });
   const [sceneNodes, setSceneNodes] = useState<SceneNodeSummary[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -249,6 +294,10 @@ export default function App() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'KeyH') {
         setDockCollapsed((prev) => !prev);
+      } else if (e.code === 'KeyK') {
+        setOpenModal((m) => (m === 'skills' ? 'none' : 'skills'));
+      } else if (e.code === 'KeyL') {
+        setOpenModal((m) => (m === 'movement' ? 'none' : 'movement'));
       } else if (e.code === 'Escape') {
         setOpenModal('none');
       }
@@ -397,7 +446,7 @@ export default function App() {
       const q = quests.find((item) => item.id === questId);
       if (!q || !q.completed || q.claimed) return;
       setQuests((prev) => prev.map((item) => (item.id === questId ? { ...item, claimed: true } : item)));
-      engineRef.current?.audio.playVictoryFanfare();
+      engineRef.current?.audio.playUiSfx('quest_claim');
       showToast(`Hoàn thành nhiệm vụ "${q.title}" (+${q.rewardXp} XP · +${q.rewardGold} Vàng)`);
     },
     [quests, showToast],
@@ -437,6 +486,18 @@ export default function App() {
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0b0e14]">
       <div ref={mountRef} className="w-full h-full cursor-crosshair" />
+
+      {/* Subtle High-Speed Peripheral Motion Vignette */}
+      {hud.motionBlurStrength > 0.06 && hud.cameraMode !== 'multistream' && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-150"
+          style={{
+            opacity: hud.motionBlurStrength * 0.34,
+            background:
+              'radial-gradient(ellipse at center, transparent 54%, rgba(56, 189, 248, 0.22) 86%, rgba(14, 165, 233, 0.45) 100%)',
+          }}
+        />
+      )}
 
       {webglLost && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0b0e14] p-6 text-center">
@@ -912,6 +973,20 @@ export default function App() {
               </button>
 
               <button
+                onClick={() => setOpenModal((m) => (m === 'skills' ? 'none' : 'skills'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-amber-400/70 bg-[#2a1d0f]/95 hover:bg-[#3a2815] text-xs font-bold text-[#f3d58a] transition-colors whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-300" /> Kỹ Năng ({hud.totalSkillsPerHero}+) [K]
+              </button>
+
+              <button
+                onClick={() => setOpenModal((m) => (m === 'movement' ? 'none' : 'movement'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-sky-400/70 bg-[#0f1f2e]/95 hover:bg-[#173047] text-xs font-bold text-sky-200 transition-colors whitespace-nowrap"
+              >
+                <Wind className="w-3.5 h-3.5 text-sky-300" /> Thần Hành 200+ [L]
+              </button>
+
+              <button
                 onClick={() => setOpenModal((m) => (m === 'roster' ? 'none' : 'roster'))}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243] bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#f3d58a] transition-colors whitespace-nowrap"
               >
@@ -958,11 +1033,24 @@ export default function App() {
               </button>
               <button
                 onClick={() => {
+                  engineRef.current?.unlockAudio();
+                  engineRef.current?.audio.playUiSfx('tab');
+                  if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
+                  setOpenModal((m) => (m === 'audio' ? 'none' : 'audio'));
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
+                title={`Âm thanh: ${hud.audioStateLabel} · ${hud.musicMoodLabel}`}
+              >
+                <Sliders className="w-3.5 h-3.5 text-[#f3d58a]" /> Âm Thanh
+              </button>
+              <button
+                onClick={() => {
                   const next = !muted;
                   setMuted(next);
                   if (engineRef.current) {
                     engineRef.current.audio.muted = next;
                     engineRef.current.voice.setMuted(next);
+                    if (!next) engineRef.current.unlockAudio();
                   }
                 }}
                 className="p-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-[#efe6cf] transition-colors"
@@ -971,6 +1059,31 @@ export default function App() {
                 {muted ? <VolumeX className="w-4 h-4 text-[#9f8f70]" /> : <Volume2 className="w-4 h-4 text-[#f3d58a]" />}
               </button>
             </div>
+
+            {/* Compact Live Audio Director Readout */}
+            <button
+              onClick={() => {
+                engineRef.current?.unlockAudio();
+                if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
+                setOpenModal('audio');
+              }}
+              className={`sro-panel rounded-md px-2.5 py-1 text-right border transition-colors ${
+                !hud.audioUnlocked && !muted
+                  ? 'border-amber-400/80 bg-[#2a1d0f]/95 text-amber-200 animate-pulse'
+                  : 'border-[#8a7243]/60 bg-[#14100b]/90 text-[#d5c39c] hover:border-[#c8a55b]'
+              }`}
+            >
+              <div className="text-[10px] font-semibold tracking-wide flex items-center justify-end gap-1.5">
+                <Volume2 className="w-3 h-3 text-[#f3d58a]" />
+                {!hud.audioUnlocked && !muted ? (
+                  <span>Nhấn để Bật Âm Thanh 3D + Bảng Thử 12 Skill</span>
+                ) : (
+                  <span className="font-mono-tabular">
+                    Âm Thanh: {hud.audioStateLabel} · {hud.musicMoodLabel} ({hud.audioBpm} BPM) · {hud.activeAudioVoices} kênh
+                  </span>
+                )}
+              </div>
+            </button>
 
             {hud.cameraMode !== 'multistream' && (
               <MinimapRadar
@@ -1012,6 +1125,94 @@ export default function App() {
             >
               <RotateCcw className="w-4 h-4" /> Hồi Sinh Ngay
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Movement Telemetry & Quick Controls (Bottom-Left) */}
+      {!dockCollapsed && hud.cameraMode !== 'multistream' && (
+        <div className="pointer-events-none fixed bottom-3.5 left-3.5 z-20 flex flex-col gap-1.5 max-w-[290px]">
+          {hud.movementComboBanner && (
+            <div className="sro-panel rounded px-3 py-1 border border-sky-400/80 bg-[#0d1c2e]/95 text-xs font-extrabold text-sky-200">
+              {hud.movementComboBanner}
+            </div>
+          )}
+
+          <div className="pointer-events-auto sro-panel rounded-lg p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] text-[#b9aa8a] truncate">
+                  {hud.movementArchetypeName} · {hud.weaponStyleLabel}
+                </div>
+                <div className="text-xs font-bold text-sky-300 truncate">
+                  {hud.combatMoveName || hud.movementStateLabel}
+                  {hud.aerialComboCount > 0 ? ` · Không Kích x${hud.aerialComboCount}` : ''}
+                </div>
+              </div>
+              <div className="text-right font-mono-tabular shrink-0">
+                <div className="text-base font-extrabold leading-none text-[#f3d58a]">{hud.speedKmh} km/h</div>
+                <div className="text-[10px] text-[#cbb88f] mt-0.5">Cao {hud.altitudeMeters}m</div>
+              </div>
+            </div>
+
+            {hud.lockedTargetName && (
+              <div className="text-[10px] font-semibold text-amber-300 truncate">
+                Đang truy đuổi: {hud.lockedTargetName}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                onClick={() => engineRef.current?.triggerMovementCategory('free_flight')}
+                className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
+                  hud.isFlying
+                    ? 'bg-sky-500 text-slate-950 border-sky-300'
+                    : 'bg-[#1a1510] hover:bg-[#2a2117] text-[#efe6cf] border-[#8a7243]/60'
+                }`}
+              >
+                Bay [X]
+              </button>
+              <button
+                onClick={() => engineRef.current?.triggerMovementCategory('hunter_pursuit')}
+                className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
+                  hud.pursuitActive
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
+                    : 'bg-[#1a1510] hover:bg-[#2a2117] text-[#efe6cf] border-[#8a7243]/60'
+                }`}
+              >
+                Truy Đuổi [Y]
+              </button>
+              <button
+                onClick={() => engineRef.current?.triggerMovementCategory('grappling_hook')}
+                className="px-2 py-1 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
+              >
+                Móc [U]
+              </button>
+              <button
+                onClick={() => engineRef.current?.triggerMovementCategory('hyper_slide')}
+                className="px-2 py-1 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
+              >
+                Trượt [Z]
+              </button>
+              <button
+                onClick={() => engineRef.current?.triggerMovementCategory('teleport_dash')}
+                className="px-2 py-1 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
+              >
+                Biến [P]
+              </button>
+              <button
+                onClick={() => engineRef.current?.triggerMovementCategory('meteor_drop')}
+                className="px-2 py-1 rounded bg-[#271611] hover:bg-[#3d2119] border border-orange-400/50 text-[10px] font-bold text-orange-200"
+              >
+                Thiên Thạch [O]
+              </button>
+              <button
+                onClick={() => setOpenModal('movement')}
+                className="px-2 py-1 rounded bg-[#112438] hover:bg-[#193654] border border-sky-400/60 text-[10px] font-bold text-sky-200"
+              >
+                200+ Chiêu [L]
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1072,10 +1273,10 @@ export default function App() {
                   [R] Thiên Hành
                 </button>
                 <button
-                  onClick={() => engineRef.current?.triggerSkillSlot(60)}
+                  onClick={() => engineRef.current?.triggerSkillSlot(151)}
                   className="px-1.5 py-0.5 rounded bg-[#331a12] hover:bg-[#4d271b] border border-amber-300/60 text-amber-200 font-bold"
                 >
-                  [T] Hủy Diệt Thiên Hà
+                  [T] Hủy Diệt Vũ Trụ
                 </button>
               </div>
             </div>
@@ -1084,9 +1285,15 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={() => engineRef.current?.triggerPrimaryAttack()}
-                  className="px-2.5 py-1.5 rounded bg-[#231d16] hover:bg-[#332a20] border border-[#8a7243]/80 text-xs font-semibold text-[#f3d58a] inline-flex items-center gap-1.5 whitespace-nowrap"
+                  className={`px-2.5 py-1.5 rounded border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    hud.dodgeCounterReady
+                      ? 'bg-amber-500 text-slate-950 border-amber-200 animate-pulse'
+                      : 'bg-[#231d16] hover:bg-[#332a20] border-[#8a7243]/80 text-[#f3d58a]'
+                  }`}
+                  title={`Vũ khí: ${hud.weaponStyleLabel}`}
                 >
-                  <Sword className="w-3.5 h-3.5 text-[#f3d58a]" /> Đánh [LMB]
+                  <Sword className="w-3.5 h-3.5" />
+                  {hud.dodgeCounterReady ? 'PHẢN ĐÒN! [LMB]' : 'Đánh [LMB]'}
                 </button>
                 <button
                   onClick={() => engineRef.current?.tryDodge()}
@@ -1094,6 +1301,34 @@ export default function App() {
                   className="px-2.5 py-1.5 rounded bg-[#231d16] hover:bg-[#332a20] disabled:opacity-45 border border-[#8a7243]/60 text-xs font-medium text-[#efe6cf] whitespace-nowrap"
                 >
                   Né [Shift]
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerCombatMove('dash_slash')}
+                  className="px-2 py-1.5 rounded bg-[#142333] hover:bg-[#1c334a] border border-sky-400/50 text-[11px] font-semibold text-sky-200 whitespace-nowrap"
+                  title="Tật Phong Trảm — Lao vụt tốc độ cao chém xuyên đối thủ"
+                >
+                  Lao Chém
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerCombatMove('spin_attack')}
+                  className="px-2 py-1.5 rounded bg-[#2b1a12] hover:bg-[#3f2519] border border-orange-400/50 text-[11px] font-semibold text-orange-200 whitespace-nowrap"
+                  title="Toàn Phong Trảm 360° — Xoay người đánh quét"
+                >
+                  Xoay 360°
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerCombatMove('weapon_throw')}
+                  className="px-2 py-1.5 rounded bg-[#282012] hover:bg-[#3a2e19] border border-amber-400/50 text-[11px] font-semibold text-amber-200 whitespace-nowrap"
+                  title="Phi Binh Đoạt Mệnh — Ném vũ khí tầm xa"
+                >
+                  Ném Vũ Khí
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerCombatMove('ground_slam')}
+                  className="px-2 py-1.5 rounded bg-[#2d1614] hover:bg-[#44201d] border border-rose-400/50 text-[11px] font-semibold text-rose-200 whitespace-nowrap"
+                  title="Liệt Địa Chấn Kích — Đập đất nứt địa hình"
+                >
+                  Đập Đất
                 </button>
 
                 {hud.quickSkills.map((sk, idx) => (
@@ -1188,14 +1423,23 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => {
-                    const order: GraphicsQuality[] = ['high', 'medium', 'low'];
+                    const order: GraphicsQuality[] = ['low', 'medium', 'high', 'ultra', 'cinematic'];
                     const next = order[(order.indexOf(quality) + 1) % order.length];
                     setQuality(next);
                     engineRef.current?.setGraphicsQuality(next);
                   }}
                   className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#d5c39c] whitespace-nowrap"
                 >
-                  Đồ họa: {quality === 'high' ? 'Cao' : quality === 'medium' ? 'Trung' : 'Thấp'}
+                  Đồ họa:{' '}
+                  {quality === 'cinematic'
+                    ? 'Điện Ảnh'
+                    : quality === 'ultra'
+                      ? 'Ultra'
+                      : quality === 'high'
+                        ? 'Cao'
+                        : quality === 'medium'
+                          ? 'Trung'
+                          : 'Thấp'}
                 </button>
               </div>
             </div>
@@ -1243,6 +1487,30 @@ export default function App() {
         onClaimReward={handleClaimQuest}
       />
 
+      <SkillLibraryModal
+        open={openModal === 'skills'}
+        activeCharacterId={hud.characterId}
+        activeSkillGroup={hud.activeSkillGroup}
+        playerGold={hud.gold}
+        onClose={() => setOpenModal('none')}
+        onCastSkill={(slot) => engineRef.current?.triggerSkillSlot(slot)}
+        onUpgradeSkill={(skillId) => {
+          const res = engineRef.current?.upgradeSkill(skillId);
+          if (!res) return;
+          if (res.ok) {
+            showToast(`Đã nâng kỹ năng lên Cấp ${res.level} (-${res.cost} Vàng)`);
+          } else if (res.level >= 10) {
+            showToast('Kỹ năng đã đạt cấp tối đa (Lv.10)');
+          } else {
+            showToast(`Cần ${res.cost} Vàng để nâng cấp kỹ năng`);
+          }
+        }}
+        onEquipQuickSlot={(groupKey, quickIndex, skillSlot) => {
+          engineRef.current?.equipSkillToQuickSlot(groupKey, quickIndex, skillSlot);
+          showToast(`Đã gán Kỹ năng #${skillSlot} vào phím [${quickIndex + 1}]`);
+        }}
+      />
+
       <StudioInspectorModal
         open={openModal === 'inspector'}
         onClose={() => setOpenModal('none')}
@@ -1253,6 +1521,53 @@ export default function App() {
           if (engineRef.current) setSceneNodes(engineRef.current.getSceneSummary());
           showToast(`Đã tái tạo thế giới theo Seed #${seed}`);
         }}
+      />
+
+      <MovementGodModal
+        open={openModal === 'movement'}
+        activeArchetypeId={hud.movementArchetypeId as MovementArchetypeId}
+        cooldowns={hud.movementCooldowns}
+        keybinds={movementKeybinds}
+        gamepadConnected={hud.gamepadConnected}
+        onClose={() => setOpenModal('none')}
+        onTriggerSkill={(skill: MovementSkillDefinition) => {
+          const ok = engineRef.current?.triggerMovementCategory(skill.id, true);
+          if (ok) {
+            showToast(`Kích hoạt: ${skill.name} (${skill.archetypeId})`);
+          }
+        }}
+        onSwitchArchetype={(archId) => {
+          engineRef.current?.setPlayerMovementArchetype(archId);
+          showToast(`Đã chuyển Hệ Phái Di Chuyển: ${archId}`);
+        }}
+        onChangeKeybind={(action: MovementActionKey, code: string) => {
+          engineRef.current?.setMovementKeybind(action, code);
+          if (engineRef.current) setMovementKeybinds(engineRef.current.getMovementKeybinds());
+          showToast(`Đã đổi phím ${action} -> ${code}`);
+        }}
+        onResetKeybinds={() => {
+          engineRef.current?.resetMovementKeybinds();
+          if (engineRef.current) setMovementKeybinds(engineRef.current.getMovementKeybinds());
+          showToast('Đã khôi phục phím tắt Thần Hành mặc định');
+        }}
+      />
+
+      <AudioSettingsModal
+        open={openModal === 'audio'}
+        settings={audioSettings}
+        audioStateLabel={hud.audioStateLabel}
+        musicMoodLabel={hud.musicMoodLabel}
+        activeVoices={hud.activeAudioVoices}
+        audioUnlocked={hud.audioUnlocked}
+        audioBpm={hud.audioBpm}
+        audioReverbEnv={hud.audioReverbEnv}
+        onClose={() => setOpenModal('none')}
+        onUpdateSettings={(patch) => {
+          engineRef.current?.updateAudioSettings(patch);
+          if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
+        }}
+        onPreviewTest={(kind) => engineRef.current?.previewAudioTest(kind)}
+        onPreviewSkill={(sig) => engineRef.current?.previewSkillSignature(sig)}
       />
     </div>
   );

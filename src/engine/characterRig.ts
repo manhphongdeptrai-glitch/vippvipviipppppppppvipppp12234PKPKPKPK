@@ -1,16 +1,42 @@
 import * as THREE from 'three';
 import { HeroAppearance } from '../types/game';
 import { BackAccessoryStyle, ExtendedWeaponStyle } from './CharacterDatabase';
+import { CombatAnimStyle } from './CombatLocomotion';
 import { ProceduralTextureSet } from './textures';
+
+export interface CombatAnimLayer {
+  style: CombatAnimStyle;
+  weaponStyle: ExtendedWeaponStyle;
+  progress: number;
+  comboStep: number;
+  isAirborne: boolean;
+  isMoving: boolean;
+}
 
 export type HeroAnimState =
   | 'idle'
   | 'walk'
   | 'run'
+  | 'super_sprint'
   | 'jump'
+  | 'double_jump'
+  | 'triple_jump'
+  | 'takeoff'
   | 'fly'
+  | 'hover'
+  | 'landing'
   | 'dive'
   | 'slide'
+  | 'wall_run'
+  | 'teleport'
+  | 'aerial_spin'
+  | 'direction_cut'
+  | 'highspeed_turn'
+  | 'pursuit'
+  | 'evasive'
+  | 'grapple'
+  | 'spiral_flight'
+  | 'water_run'
   | 'attack1'
   | 'attack2'
   | 'attack3'
@@ -52,6 +78,9 @@ export interface HeroRig {
     state: HeroAnimState,
     stateTime: number,
     moveSpeedNorm: number,
+    turnLean?: number,
+    slopePitch?: number,
+    combatLayer?: CombatAnimLayer,
   ) => void;
   dispose: () => void;
 }
@@ -197,10 +226,10 @@ export function createHeroRig(
   shieldDome.visible = false;
   root.add(shieldDome);
 
-  // Skeletal Bone Hierarchy
+  // Skeletal Bone Hierarchy (boot bottoms aligned cleanly at y = 0)
   const hips = new THREE.Group();
   hips.name = 'Bone_Hips';
-  hips.position.y = 0.96;
+  hips.position.y = 1.03;
   root.add(hips);
 
   const pelvisMesh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.21, 0.24, 8)), darkUnderMat);
@@ -750,6 +779,9 @@ export function createHeroRig(
     state: HeroAnimState,
     stateTime: number,
     moveSpeedNorm: number,
+    turnLean = 0,
+    slopePitch = 0,
+    combatLayer?: CombatAnimLayer,
   ) => {
     const lambda = 16;
 
@@ -769,20 +801,41 @@ export function createHeroRig(
       }
     }
 
-    // Foot energy thrusters during airborne fly / dive / high-speed slide
-    const showThruster = state === 'fly' || state === 'dive' || state === 'slide';
+    // Foot energy thrusters during airborne fly / dive / high-speed movement
+    const showThruster =
+      state === 'fly' ||
+      state === 'hover' ||
+      state === 'spiral_flight' ||
+      state === 'takeoff' ||
+      state === 'dive' ||
+      state === 'slide' ||
+      state === 'super_sprint' ||
+      state === 'water_run' ||
+      state === 'pursuit' ||
+      state === 'aerial_spin';
     leftLeg.thruster.visible = showThruster;
     rightLeg.thruster.visible = showThruster;
     if (showThruster) {
       const flicker = 0.8 + Math.sin(elapsed * 42) * 0.25;
-      leftLeg.thruster.scale.set(1, flicker * (state === 'dive' ? 1.5 : 1.1), 1);
-      rightLeg.thruster.scale.set(1, flicker * (state === 'dive' ? 1.5 : 1.1), 1);
+      const thrustLen =
+        state === 'dive' || state === 'super_sprint' || state === 'spiral_flight'
+          ? 1.55
+          : state === 'hover'
+            ? 0.72
+            : 1.15;
+      leftLeg.thruster.scale.set(1, flicker * thrustLen, 1);
+      rightLeg.thruster.scale.set(1, flicker * thrustLen, 1);
     }
 
-    // Facial visor / eye expression pulse on heavy casts / transforms
+    // Facial visor / eye expression pulse on heavy casts / transforms / god movement
     if (transformMode === 'none') {
       const eyeFlare =
-        state === 'cast' || state === 'transform' || state === 'fly' || state === 'dive'
+        state === 'cast' ||
+        state === 'transform' ||
+        state === 'fly' ||
+        state === 'spiral_flight' ||
+        state === 'super_sprint' ||
+        state === 'dive'
           ? 3.8
           : state === 'hit' || state === 'stun'
             ? 1.1
@@ -804,14 +857,15 @@ export function createHeroRig(
       animSwords[s].position.y = 0.32 + Math.sin(elapsed * 3.4 + s * 1.3) * 0.09;
     }
 
-    let hipY = 0.96;
+    let hipY = 1.03;
     let spineX = 0;
     let spineY = 0;
     let lArmX = 0.12;
-    let lArmZ = 0.16;
+    let lArmZ = 0.2;
+    let lArmY = 0;
     let lForeX = -0.25;
     let rArmX = -0.2;
-    let rArmZ = -0.18;
+    let rArmZ = -0.22;
     let rArmY = 0;
     let rForeX = -0.35;
     let lThighX = 0;
@@ -819,51 +873,98 @@ export function createHeroRig(
     let rThighX = 0;
     let rShinX = 0;
     let capeX = 0.14;
-    let rootRotX = 0;
+    let rootRotX = slopePitch * 0.35;
+    let rootRotZ = THREE.MathUtils.clamp(turnLean, -0.55, 0.55);
+    let rootRotY = 0;
+    let wSocketX = Math.PI / 2;
+    let wSocketZ = 0;
+    let offSocketX = Math.PI / 2;
+    let offSocketZ = 0;
 
+    // PASS 1: LOWER-BODY & LOCOMOTION ANIMATION (Runs even when attacking!)
     if (state === 'idle') {
       const breath = Math.sin(elapsed * 2.4);
-      hipY = 0.96 + breath * 0.015;
+      hipY = 1.03 + breath * 0.015;
       lArmX = 0.08 + breath * 0.03;
       rArmX = -0.28 + breath * 0.03;
       capeX = 0.12 + Math.sin(elapsed * 1.9) * 0.05;
-    } else if (state === 'walk' || state === 'run') {
-      const freq = state === 'run' ? 11.5 : 7.0;
-      const amp = state === 'run' ? 0.85 : 0.48;
+    } else if (state === 'walk' || state === 'run' || state === 'super_sprint' || state === 'water_run' || state === 'pursuit') {
+      const isSuper = state === 'super_sprint' || state === 'water_run' || state === 'pursuit';
+      const freq = isSuper ? 17.5 : state === 'run' ? 11.5 : 7.0;
+      const amp = isSuper ? 1.08 : state === 'run' ? 0.85 : 0.48;
       const cycle = elapsed * freq;
       const s = Math.sin(cycle);
       const c = Math.cos(cycle);
 
-      hipY = 0.94 + Math.abs(c) * (state === 'run' ? 0.08 : 0.04);
-      spineX = state === 'run' ? 0.28 * moveSpeedNorm : 0.08;
-      spineY = s * 0.1;
+      hipY = (isSuper ? 0.96 : 1.01) + Math.abs(c) * (isSuper ? 0.11 : state === 'run' ? 0.08 : 0.04);
+      spineX = isSuper ? 0.52 * Math.max(0.6, moveSpeedNorm) : state === 'run' ? 0.28 * moveSpeedNorm : 0.08;
+      spineY = s * (isSuper ? 0.14 : 0.1);
 
-      lThighX = s * amp;
-      rThighX = -s * amp;
-      lShinX = Math.max(0, -c) * (amp * 0.95);
-      rShinX = Math.max(0, c) * (amp * 0.95);
+      // Slope foot placement compensation so boots plant cleanly on steep hills
+      const slopeShift = THREE.MathUtils.clamp(slopePitch, -0.45, 0.45) * 0.45;
+      lThighX = s * amp - slopeShift;
+      rThighX = -s * amp - slopeShift;
+      lShinX = Math.max(0, -c) * (amp * 0.98) + Math.max(0, slopeShift) * 0.55;
+      rShinX = Math.max(0, c) * (amp * 0.98) + Math.max(0, slopeShift) * 0.55;
 
-      lArmX = -s * amp * 0.78;
-      rArmX = s * amp * 0.65 - 0.18;
-      lForeX = -0.45 - Math.max(0, s) * 0.35;
-      rForeX = -0.45 - Math.max(0, -s) * 0.35;
-      capeX = (state === 'run' ? 0.76 : 0.34) + Math.sin(elapsed * 11) * 0.12;
-    } else if (state === 'jump') {
-      hipY = 0.99;
-      spineX = 0.12;
+      if (isSuper) {
+        lArmX = 0.95 + s * 0.18;
+        rArmX = 0.95 - s * 0.18;
+        lArmZ = 0.34;
+        rArmZ = -0.34;
+        lForeX = -0.18;
+        rForeX = -0.18;
+      } else {
+        lArmX = -s * amp * 0.78;
+        rArmX = s * amp * 0.65 - 0.18;
+        lForeX = -0.45 - Math.max(0, s) * 0.35;
+        rForeX = -0.45 - Math.max(0, -s) * 0.35;
+      }
+      capeX = (isSuper ? 1.32 : state === 'run' ? 0.76 : 0.34) + Math.sin(elapsed * 14) * 0.14;
+    } else if (state === 'jump' || state === 'takeoff') {
+      hipY = state === 'takeoff' ? 1.12 : 1.05;
+      spineX = state === 'takeoff' ? -0.14 : 0.12;
       lThighX = -0.55;
       lShinX = 0.9;
       rThighX = 0.25;
       rShinX = 0.55;
-      lArmX = -0.65;
-      lArmZ = 0.45;
-      rArmX = -0.55;
-      rArmZ = -0.4;
-      capeX = 0.85;
-    } else if (state === 'fly') {
-      hipY = 1.05 + Math.sin(elapsed * 6.5) * 0.06;
-      rootRotX = 0.18;
-      spineX = 0.22;
+      lArmX = state === 'takeoff' ? -1.45 : -0.65;
+      lArmZ = 0.48;
+      rArmX = state === 'takeoff' ? -1.45 : -0.55;
+      rArmZ = -0.48;
+      capeX = 0.95;
+    } else if (state === 'double_jump' || state === 'triple_jump') {
+      const p = Math.min(stateTime / 0.45, 1);
+      hipY = 1.02;
+      rootRotX = p * Math.PI * (state === 'triple_jump' ? 4 : 2);
+      spineX = 0.48;
+      lThighX = -0.9;
+      rThighX = -0.9;
+      lShinX = 1.25;
+      rShinX = 1.25;
+      lArmX = -0.8;
+      rArmX = -0.8;
+      capeX = 1.25;
+    } else if (state === 'landing') {
+      hipY = 0.82;
+      spineX = 0.48;
+      lThighX = -0.78;
+      lShinX = 1.1;
+      rThighX = -0.42;
+      rShinX = 0.85;
+      lArmX = 0.42;
+      lArmZ = 0.55;
+      rArmX = 0.42;
+      rArmZ = -0.55;
+      capeX = 0.65;
+    } else if (state === 'fly' || state === 'spiral_flight') {
+      hipY = 1.12 + Math.sin(elapsed * 6.5) * 0.06;
+      rootRotX = state === 'spiral_flight' ? 0.34 : 0.22;
+      if (state === 'spiral_flight') {
+        rootRotZ = Math.sin(elapsed * 8.5) * 0.52;
+        rootRotY = elapsed * 10.5;
+      }
+      spineX = 0.26;
       lArmX = -1.65;
       rArmX = -1.65;
       lArmZ = 0.55;
@@ -872,27 +973,94 @@ export function createHeroRig(
       lShinX = 0.45;
       rThighX = 0.18;
       rShinX = 0.3;
+      capeX = 1.25;
+    } else if (state === 'hover') {
+      hipY = 1.1 + Math.sin(elapsed * 3.8) * 0.07;
+      spineX = 0.05;
+      lArmX = -0.45;
+      rArmX = -0.45;
+      lArmZ = 0.62 + Math.sin(elapsed * 2.5) * 0.08;
+      rArmZ = -0.62 - Math.sin(elapsed * 2.5) * 0.08;
+      lThighX = -0.18;
+      lShinX = 0.42;
+      rThighX = 0.08;
+      rShinX = 0.28;
+      capeX = 0.45 + Math.sin(elapsed * 4.5) * 0.14;
+    } else if (state === 'wall_run') {
+      const cycle = elapsed * 16;
+      const s = Math.sin(cycle);
+      const c = Math.cos(cycle);
+      hipY = 1.0 + Math.abs(c) * 0.07;
+      rootRotZ = turnLean !== 0 ? THREE.MathUtils.clamp(turnLean, -0.52, 0.52) : 0.44;
+      spineX = 0.36;
+      lThighX = s * 0.95;
+      rThighX = -s * 0.95;
+      lShinX = Math.max(0, -c) * 0.95;
+      rShinX = Math.max(0, c) * 0.95;
+      lArmX = -0.6 - s * 0.4;
+      rArmX = -0.6 + s * 0.4;
+      capeX = 1.1;
+    } else if (state === 'aerial_spin') {
+      hipY = 1.06;
+      rootRotY = elapsed * 16.0;
+      rootRotX = 0.28;
+      lArmX = -1.25;
+      lArmZ = 1.1;
+      rArmX = -1.25;
+      rArmZ = -1.1;
+      lThighX = -0.45;
+      lShinX = 0.8;
+      rThighX = 0.25;
+      rShinX = 0.5;
+      capeX = 1.3;
+    } else if (state === 'grapple') {
+      hipY = 1.08;
+      rootRotX = 0.38;
+      spineX = 0.3;
+      rArmX = -2.2;
+      rArmZ = -0.22;
+      rForeX = -0.05;
+      lArmX = 0.55;
+      lThighX = -0.35;
+      rThighX = 0.25;
+      capeX = 1.3;
+    } else if (state === 'teleport' || state === 'evasive') {
+      hipY = 0.95;
+      spineX = 0.48;
+      lArmX = 0.75;
+      rArmX = 0.75;
+      lArmZ = 0.4;
+      rArmZ = -0.4;
+      capeX = 1.35;
+    } else if (state === 'direction_cut' || state === 'highspeed_turn') {
+      hipY = 0.92;
+      spineX = 0.38;
+      rootRotZ = turnLean !== 0 ? THREE.MathUtils.clamp(turnLean * 1.25, -0.58, 0.58) : 0.45;
+      lThighX = -0.55;
+      rThighX = 0.45;
+      lArmX = 0.5;
+      rArmX = -0.8;
       capeX = 1.2;
     } else if (state === 'dive') {
-      hipY = 0.92;
+      hipY = 1.02;
       rootRotX = 0.65;
       spineX = 0.42;
       lArmX = 0.5;
       lArmZ = 0.45;
       rArmX = -2.1;
-      rArmZ = -0.15;
+      rArmZ = -0.26;
       lThighX = -0.45;
       lShinX = 0.8;
       rThighX = -0.2;
       rShinX = 0.5;
       capeX = 1.35;
     } else if (state === 'slide') {
-      hipY = 0.58;
-      rootRotX = -0.26;
-      spineX = 0.46;
-      lThighX = -1.05;
-      lShinX = 0.35;
-      rThighX = 0.55;
+      hipY = 0.84;
+      rootRotX = -0.22;
+      spineX = 0.42;
+      lThighX = -0.95;
+      lShinX = 0.45;
+      rThighX = 0.45;
       rShinX = 1.05;
       lArmX = 0.45;
       lArmZ = 0.55;
@@ -901,7 +1069,7 @@ export function createHeroRig(
       capeX = 1.25;
     } else if (state === 'dodge') {
       const p = Math.min(stateTime / 0.36, 1);
-      hipY = 0.75;
+      hipY = 0.96;
       rootRotX = p * Math.PI * 2;
       spineX = 0.45;
       lThighX = -0.7;
@@ -910,7 +1078,7 @@ export function createHeroRig(
       rShinX = 1.1;
       capeX = 1.1;
     } else if (state === 'block') {
-      hipY = 0.88;
+      hipY = 0.96;
       spineX = 0.14;
       rArmX = -1.1;
       rArmZ = 0.42;
@@ -923,13 +1091,13 @@ export function createHeroRig(
     } else if (state === 'ranged') {
       spineY = 0.35;
       lArmX = -1.35;
-      lArmZ = 0.1;
+      lArmZ = 0.25;
       rArmX = -1.35;
-      rArmZ = -0.15;
+      rArmZ = -0.25;
       rForeX = -0.25;
     } else if (state === 'cast') {
       const pulse = Math.sin(stateTime * 16) * 0.15;
-      hipY = 1.04;
+      hipY = 1.08;
       lArmX = -2.2 + pulse;
       rArmX = -2.2 - pulse;
       lArmZ = 0.45;
@@ -937,7 +1105,7 @@ export function createHeroRig(
       capeX = 0.9;
     } else if (state === 'transform') {
       const pulse = Math.sin(stateTime * 22) * 0.12;
-      hipY = 1.1 + Math.abs(pulse) * 0.12;
+      hipY = 1.14 + Math.abs(pulse) * 0.12;
       spineX = -0.25;
       lArmX = -1.75;
       rArmX = -1.75;
@@ -949,7 +1117,7 @@ export function createHeroRig(
     } else if (state === 'kick') {
       const p = Math.min(stateTime / 0.36, 1);
       const kickArc = Math.sin(p * Math.PI);
-      hipY = 0.94 + kickArc * 0.14;
+      hipY = 1.02 + kickArc * 0.14;
       spineX = -0.25 * kickArc;
       spineY = THREE.MathUtils.lerp(-0.4, Math.PI * 1.4, p);
       rThighX = -1.45 * kickArc;
@@ -978,7 +1146,7 @@ export function createHeroRig(
       spineX = 0.18;
       rArmX = THREE.MathUtils.lerp(-1.4, -0.35, p);
       rArmY = THREE.MathUtils.lerp(0.8, -1.1, p);
-      rArmZ = -0.45;
+      rArmZ = -0.48;
       rForeX = -0.2;
       lArmX = 0.35;
       lArmZ = 0.45;
@@ -999,11 +1167,11 @@ export function createHeroRig(
       const p = Math.min(stateTime / 0.48, 1);
       spineX = THREE.MathUtils.lerp(-0.35, 0.48, p);
       rArmX = THREE.MathUtils.lerp(-2.3, 0.35, p);
-      rArmZ = -0.12;
+      rArmZ = -0.28;
       rForeX = -0.1;
       lArmX = -0.6;
       lArmZ = 0.5;
-      hipY = 0.96 + Math.sin(p * Math.PI) * 0.25;
+      hipY = 1.03 + Math.sin(p * Math.PI) * 0.24;
       capeX = 0.85;
     } else if (state === 'skill') {
       const p = Math.min(stateTime / 0.55, 1);
@@ -1020,18 +1188,230 @@ export function createHeroRig(
       lArmX = -0.4;
       rArmX = -0.4;
     } else if (state === 'victory') {
-      hipY = 0.98 + Math.abs(Math.sin(elapsed * 4)) * 0.08;
+      hipY = 1.04 + Math.abs(Math.sin(elapsed * 4)) * 0.08;
       rArmX = -2.4;
       lArmX = -0.5;
     } else if (state === 'death') {
-      hipY = 0.22;
+      hipY = 0.32;
       rootRotX = -Math.PI * 0.48;
       lArmZ = 0.6;
       rArmZ = -0.6;
     }
 
+    // PASS 2: UPPER-BODY WEAPON COMBAT LAYER + GRIP IK (Preserves Leg Locomotion!)
+    if (combatLayer && combatLayer.style !== 'none' && state !== 'death' && state !== 'stun') {
+      const p = THREE.MathUtils.clamp(combatLayer.progress, 0, 1);
+      const cs = combatLayer.style;
+      const evenStep = combatLayer.comboStep % 2 === 0;
+      const swingCurve = Math.sin(p * Math.PI);
+      capeX = Math.max(capeX, 0.82);
+
+      if (cs === 'running_slash') {
+        const dir = evenStep ? 1 : -1;
+        spineY = THREE.MathUtils.lerp(-0.75 * dir, 0.9 * dir, p);
+        spineX = Math.max(spineX, 0.26);
+        rArmX = THREE.MathUtils.lerp(-1.55, -0.3, p);
+        rArmY = THREE.MathUtils.lerp(0.95 * dir, -1.15 * dir, p);
+        rArmZ = -0.55;
+        rForeX = -0.22;
+        wSocketX = Math.PI * 0.62;
+        wSocketZ = dir * 0.35;
+        lArmX = -0.35;
+        lArmZ = 0.52;
+      } else if (cs === 'heavy_slash') {
+        const windup = Math.min(1, p * 2.2);
+        const snap = p < 0.32 ? p / 0.32 : 1;
+        spineY = THREE.MathUtils.lerp(-1.05, 1.05, p);
+        spineX = THREE.MathUtils.lerp(-0.22, 0.45, snap);
+        rArmX = THREE.MathUtils.lerp(-2.15, 0.25, p);
+        rArmY = THREE.MathUtils.lerp(0.9, -1.25, p);
+        rArmZ = -0.45;
+        rForeX = -0.15;
+        lArmX = THREE.MathUtils.lerp(-1.5, -0.45, windup);
+        lArmZ = 0.32;
+        lArmY = -0.5;
+        wSocketX = Math.PI * 0.72;
+        wSocketZ = -0.22;
+      } else if (cs === 'spinning_slash' || cs === 'axe_spin' || cs === 'spear_spin') {
+        const turns = cs === 'axe_spin' ? 2 : 1;
+        rootRotY = p * Math.PI * 2 * turns;
+        spineY = 0.45;
+        spineX = 0.28;
+        rArmX = -1.32;
+        rArmZ = -1.28;
+        rForeX = -0.08;
+        lArmX = -1.15;
+        lArmZ = 1.08;
+        wSocketX = Math.PI * 0.9;
+        wSocketZ = 0.42;
+      } else if (cs === 'downward_cleave') {
+        spineX = THREE.MathUtils.lerp(-0.38, 0.56, p);
+        rArmX = THREE.MathUtils.lerp(-2.55, 0.42, p);
+        rArmZ = -0.32;
+        rForeX = -0.1;
+        lArmX = THREE.MathUtils.lerp(-2.1, -0.1, p);
+        lArmZ = 0.38;
+        wSocketX = Math.PI * 0.78;
+      } else if (cs === 'dual_slash') {
+        const rapid = p * Math.PI * 2;
+        spineY = Math.sin(rapid) * 0.68;
+        spineX = 0.28;
+        rArmX = -1.18 + Math.cos(rapid) * 0.72;
+        rArmZ = -0.58;
+        rForeX = -0.28;
+        lArmX = -1.18 - Math.cos(rapid) * 0.72;
+        lArmZ = 0.58;
+        lForeX = -0.28;
+        wSocketX = Math.PI * 0.68;
+        offSocketX = Math.PI * 0.68;
+        wSocketZ = -0.32;
+        offSocketZ = 0.32;
+      } else if (cs === 'dual_spin') {
+        rootRotY = p * Math.PI * 4;
+        spineX = 0.3;
+        rArmX = -1.35;
+        rArmZ = -1.25;
+        lArmX = -1.35;
+        lArmZ = 1.25;
+        wSocketX = Math.PI * 0.85;
+        offSocketX = Math.PI * 0.85;
+      } else if (cs === 'backflip') {
+        rootRotX = -p * Math.PI * 2;
+        hipY = 1.05 + swingCurve * 0.22;
+        spineX = -0.28;
+        lThighX = -0.95;
+        rThighX = -0.95;
+        lShinX = 1.28;
+        rShinX = 1.28;
+        rArmX = -1.4;
+        rArmZ = -0.52;
+        lArmX = -1.4;
+        lArmZ = 0.52;
+        wSocketX = Math.PI * 0.75;
+      } else if (cs === 'spear_thrust' || cs === 'counter_thrust') {
+        const thrust = Math.sin(Math.min(1, p * 1.35) * Math.PI);
+        spineY = THREE.MathUtils.lerp(0.62, -0.45, p);
+        spineX = 0.34 * thrust;
+        rArmX = -1.42;
+        rArmZ = -0.28;
+        rForeX = THREE.MathUtils.lerp(-1.15, -0.04, thrust);
+        lArmX = -1.05;
+        lArmZ = 0.35;
+        lForeX = -0.55;
+        wSocketX = Math.PI * 0.94; // Point spear/blade straight ahead!
+      } else if (cs === 'punch_combo') {
+        const phase = p * Math.PI * 2;
+        const leftLead = combatLayer.comboStep % 2 === 1;
+        spineY = (leftLead ? -1 : 1) * Math.sin(p * Math.PI) * 0.75;
+        spineX = 0.24;
+        rArmX = leftLead ? -0.9 : -1.52 + Math.cos(phase) * 0.4;
+        rForeX = leftLead ? -1.1 : -0.08;
+        rArmZ = -0.32;
+        lArmX = leftLead ? -1.52 + Math.cos(phase) * 0.4 : -0.9;
+        lForeX = leftLead ? -0.08 : -1.1;
+        lArmZ = 0.32;
+      } else if (cs === 'flying_kick') {
+        spineX = -0.28 * swingCurve;
+        rootRotZ = 0.32 * swingCurve;
+        rThighX = -1.42 * swingCurve;
+        rShinX = 0.08;
+        lThighX = 0.38 * swingCurve;
+        lShinX = 0.65;
+        lArmX = -0.85;
+        lArmZ = 0.75;
+        rArmX = -0.75;
+        rArmZ = -0.75;
+      } else if (cs === 'spinning_kick') {
+        rootRotY = p * Math.PI * 2;
+        spineX = -0.24;
+        rThighX = -1.38 * swingCurve;
+        rShinX = 0.08;
+        lThighX = 0.22;
+        lArmX = -1.1;
+        lArmZ = 0.9;
+        rArmX = -1.1;
+        rArmZ = -0.9;
+      } else if (cs === 'staff_cast') {
+        if (combatLayer.weaponStyle === 'bow') {
+          spineY = 0.52;
+          lArmX = -1.48;
+          lArmZ = 0.25;
+          lForeX = -0.06;
+          rArmX = -1.42;
+          rArmZ = -0.35;
+          rForeX = THREE.MathUtils.lerp(-1.25, -0.3, p);
+          wSocketX = Math.PI * 0.5;
+        } else if (combatLayer.weaponStyle === 'rifle') {
+          spineY = 0.32;
+          rArmX = -1.42;
+          rArmZ = -0.26;
+          rForeX = -0.18;
+          lArmX = -1.25;
+          lArmZ = 0.25;
+          lForeX = -0.35;
+          wSocketX = Math.PI * 0.88;
+        } else {
+          spineX = 0.16;
+          rArmX = THREE.MathUtils.lerp(-2.35, -1.35, p);
+          rArmZ = -0.36;
+          rForeX = -0.18;
+          lArmX = -1.45;
+          lArmZ = 0.45;
+          wSocketX = Math.PI * 0.68;
+        }
+      } else if (cs === 'staff_spin') {
+        spineY = p * Math.PI * 2;
+        rArmX = -1.35;
+        rArmZ = -0.65;
+        lArmX = -1.1;
+        lArmZ = 0.58;
+        wSocketX = Math.PI * 0.85;
+        wSocketZ = p * Math.PI * 4;
+      } else if (cs === 'weapon_throw') {
+        spineY = THREE.MathUtils.lerp(-0.95, 0.95, p);
+        spineX = THREE.MathUtils.lerp(-0.2, 0.38, p);
+        rArmX = THREE.MathUtils.lerp(-2.45, 0.42, p);
+        rArmZ = -0.35;
+        rForeX = -0.08;
+        lArmX = -0.65;
+        lArmZ = 0.65;
+        wSocketX = Math.PI * 0.85;
+        wSocketZ = p > 0.35 ? p * Math.PI * 6 : 0;
+      } else if (cs === 'ground_slam') {
+        const drop = p < 0.45 ? p / 0.45 : 1;
+        hipY = THREE.MathUtils.lerp(1.22, 0.78, drop);
+        spineX = THREE.MathUtils.lerp(-0.35, 0.62, drop);
+        rArmX = THREE.MathUtils.lerp(-2.5, 0.32, drop);
+        rArmZ = -0.28;
+        lArmX = THREE.MathUtils.lerp(-2.35, 0.25, drop);
+        lArmZ = 0.28;
+        wSocketX = Math.PI * 0.92;
+        if (!combatLayer.isMoving) {
+          lThighX = -0.72 * drop;
+          lShinX = 1.05 * drop;
+          rThighX = 0.38 * drop;
+          rShinX = 0.85 * drop;
+        }
+      }
+    }
+
     hips.position.y = THREE.MathUtils.damp(hips.position.y, hipY, lambda, dt);
     hips.rotation.x = THREE.MathUtils.damp(hips.rotation.x, rootRotX, 18, dt);
+    hips.rotation.z = THREE.MathUtils.damp(hips.rotation.z, rootRotZ, 16, dt);
+    if (
+      state === 'aerial_spin' ||
+      state === 'spiral_flight' ||
+      (combatLayer &&
+        (combatLayer.style === 'spinning_slash' ||
+          combatLayer.style === 'axe_spin' ||
+          combatLayer.style === 'spear_spin' ||
+          combatLayer.style === 'dual_spin' ||
+          combatLayer.style === 'spinning_kick'))
+    ) {
+      hips.rotation.y = rootRotY % (Math.PI * 2);
+    } else {
+      hips.rotation.y = THREE.MathUtils.damp(hips.rotation.y, 0, 18, dt);
+    }
     spine.rotation.x = THREE.MathUtils.damp(spine.rotation.x, spineX, lambda, dt);
     spine.rotation.y = THREE.MathUtils.damp(spine.rotation.y, spineY, lambda, dt);
     if (state !== 'hit' && state !== 'stun') {
@@ -1039,6 +1419,7 @@ export function createHeroRig(
     }
 
     leftArm.shoulder.rotation.x = THREE.MathUtils.damp(leftArm.shoulder.rotation.x, lArmX, lambda, dt);
+    leftArm.shoulder.rotation.y = THREE.MathUtils.damp(leftArm.shoulder.rotation.y, lArmY, lambda, dt);
     leftArm.shoulder.rotation.z = THREE.MathUtils.damp(leftArm.shoulder.rotation.z, lArmZ, lambda, dt);
     leftArm.forearm.rotation.x = THREE.MathUtils.damp(leftArm.forearm.rotation.x, lForeX, lambda, dt);
 
@@ -1046,6 +1427,11 @@ export function createHeroRig(
     rightArm.shoulder.rotation.y = THREE.MathUtils.damp(rightArm.shoulder.rotation.y, rArmY, 20, dt);
     rightArm.shoulder.rotation.z = THREE.MathUtils.damp(rightArm.shoulder.rotation.z, rArmZ, 20, dt);
     rightArm.forearm.rotation.x = THREE.MathUtils.damp(rightArm.forearm.rotation.x, rForeX, 20, dt);
+
+    weaponSocket.rotation.x = THREE.MathUtils.damp(weaponSocket.rotation.x, wSocketX, 22, dt);
+    weaponSocket.rotation.z = THREE.MathUtils.damp(weaponSocket.rotation.z, wSocketZ, 22, dt);
+    offhandSocket.rotation.x = THREE.MathUtils.damp(offhandSocket.rotation.x, offSocketX, 22, dt);
+    offhandSocket.rotation.z = THREE.MathUtils.damp(offhandSocket.rotation.z, offSocketZ, 22, dt);
 
     leftLeg.thigh.rotation.x = THREE.MathUtils.damp(leftLeg.thigh.rotation.x, lThighX, lambda, dt);
     leftLeg.shin.rotation.x = THREE.MathUtils.damp(leftLeg.shin.rotation.x, lShinX, lambda, dt);

@@ -20,8 +20,8 @@ import {
   CharacterDefinition,
 } from '../engine/CharacterDatabase';
 import { BATTLEFIELD_MAPS, BattlefieldMapId } from '../engine/MapManager';
-import { getCharacterSkills, SKILL_GROUPS, SkillConfig, TOTAL_SKILLS_COUNT } from '../engine/SkillDatabase';
-import { SkillGroupKey } from '../types/game';
+import { CATEGORY9_META, SkillCategory9 } from '../engine/SkillCore';
+import { getCharacterSkills, SkillConfig, SKILLS_PER_CHARACTER, TOTAL_SKILLS_COUNT } from '../engine/SkillDatabase';
 
 interface RosterModalProps {
   open: boolean;
@@ -59,7 +59,8 @@ export function RosterModal({
   }, [open, initialTab]);
 
   const [selectedClass, setSelectedClass] = useState<CharacterClass | 'ALL'>('ALL');
-  const [skillGroup, setSkillGroup] = useState<SkillGroupKey | 'all'>('all');
+  const [skillCat, setSkillCat] = useState<SkillCategory9 | 'all'>('all');
+  const [skillQuery, setSkillQuery] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [inspectCharId, setInspectCharId] = useState<string>(activeCharacterId);
@@ -99,10 +100,14 @@ export function RosterModal({
     [inspectedChar.id],
   );
 
-  const visibleSkills = useMemo(
-    () => (skillGroup === 'all' ? inspectedSkills : inspectedSkills.filter((s) => s.group === skillGroup)),
-    [inspectedSkills, skillGroup],
-  );
+  const visibleSkills = useMemo(() => {
+    const q = skillQuery.trim().toLowerCase();
+    return inspectedSkills.filter((s) => {
+      if (skillCat !== 'all' && s.category9 !== skillCat) return false;
+      if (!q) return true;
+      return s.name.toLowerCase().includes(q) || s.skillId.toLowerCase().includes(q) || String(s.slot) === q;
+    });
+  }, [inspectedSkills, skillCat, skillQuery]);
 
   if (!open) return null;
 
@@ -320,34 +325,40 @@ export function RosterModal({
               </div>
 
               <div className="px-4 py-2 text-[11px] font-semibold text-slate-300 border-b border-white/10 space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-300" /> Bộ 60 Kỹ Năng Siêu Nhiên
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" /> Bộ {SKILLS_PER_CHARACTER} Kỹ Năng Siêu Nhiên
                   </span>
                   {inspectedChar.id === activeCharacterId && (
                     <span className="text-[10px] text-emerald-400">Nhấn vào kỹ năng để thi triển ngay</span>
                   )}
                 </div>
+                <input
+                  value={skillQuery}
+                  onChange={(e) => setSkillQuery(e.target.value)}
+                  placeholder="Lọc nhanh theo tên hoặc số (1..220)..."
+                  className="w-full rounded border border-white/10 bg-[#0b101b] px-2.5 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                />
                 <div className="flex flex-wrap gap-1">
                   <button
-                    onClick={() => setSkillGroup('all')}
+                    onClick={() => setSkillCat('all')}
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      skillGroup === 'all' ? 'bg-amber-400 text-slate-950' : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                      skillCat === 'all' ? 'bg-amber-400 text-slate-950' : 'bg-white/5 text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    Tất cả (60)
+                    Tất cả ({inspectedSkills.length})
                   </button>
-                  {SKILL_GROUPS.map((g) => (
+                  {(Object.keys(CATEGORY9_META) as SkillCategory9[]).map((cat) => (
                     <button
-                      key={g.key}
-                      onClick={() => setSkillGroup(g.key)}
+                      key={cat}
+                      onClick={() => setSkillCat(cat)}
                       className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                        skillGroup === g.key
+                        skillCat === cat
                           ? 'bg-sky-400 text-slate-950'
                           : 'bg-white/5 text-slate-300 hover:bg-white/10'
                       }`}
                     >
-                      {g.label}
+                      {CATEGORY9_META[cat].shortLabel}
                     </button>
                   ))}
                 </div>

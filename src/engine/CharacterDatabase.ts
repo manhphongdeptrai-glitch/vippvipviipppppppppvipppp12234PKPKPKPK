@@ -608,13 +608,13 @@ function build5000Characters(): CharacterDefinition[] {
       const tierNum = Math.floor(i / 100) + 1;
       const suffix = i >= 100 ? ` · Cấp ${tierNum}` : '';
 
-      // Unique camera angle preset per character
+      // Balanced 3/4 cinematic camera preset per character (steady, non-dizzying)
       const angleMode = (i + tIdx * 2) % CAMERA_STYLE_LABELS.length;
-      const yawSpread = [0, 0.72, -0.72, 1.35, -1.35, 2.65][angleMode];
-      const pitchJitter = ((i % 7) - 3) * 0.032;
-      const distJitter = ((i % 5) - 2) * 0.55;
+      const yawSpread = [0.42, -0.42, 0.68, -0.68, 0.28, -0.28][angleMode];
+      const pitchJitter = ((i % 5) - 2) * 0.025;
+      const distJitter = ((i % 5) - 2) * 0.45;
       const orbitDir = i % 2 === 0 ? 1 : -1;
-      const orbitSpeed = angleMode === 5 || angleMode === 1 ? orbitDir * (0.22 + (i % 4) * 0.06) : orbitDir * 0.06;
+      const orbitSpeed = angleMode === 5 || angleMode === 1 ? orbitDir * 0.05 : 0;
 
       const hpScaleMult = 5.2;
       const voiceProfile: VoiceProfile =
