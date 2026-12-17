@@ -27,7 +27,10 @@ export type SkillElement =
   | 'water'
   | 'cosmic'
   | 'qi'
-  | 'physical';
+  | 'physical'
+  | 'light'
+  | 'shadow'
+  | 'nature';
 
 export type SkillRarity = 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
 
@@ -259,6 +262,9 @@ export const ELEMENT_PALETTE: Record<
   cosmic: { label: 'Tinh Hà', core: 0xe9d5ff, edge: 0xc084fc, accent: 0x38bdf8, shader: 'holographic' },
   qi: { label: 'Chân Khí', core: 0xffffff, edge: 0x22d3ee, accent: 0xfacc15, shader: 'energy_core' },
   physical: { label: 'Võ Đạo', core: 0xfef2f2, edge: 0xfb7185, accent: 0xf59e0b, shader: 'shockwave' },
+  light: { label: 'Quang Minh', core: 0xffffff, edge: 0xfde047, accent: 0x38bdf8, shader: 'emissive' },
+  shadow: { label: 'Bóng Tối', core: 0xd8b4fe, edge: 0x6b21a8, accent: 0x1e1b4b, shader: 'dissolve' },
+  nature: { label: 'Độc & Sinh', core: 0xd9f99d, edge: 0x65a30d, accent: 0x14532d, shader: 'fresnel' },
 };
 
 /**

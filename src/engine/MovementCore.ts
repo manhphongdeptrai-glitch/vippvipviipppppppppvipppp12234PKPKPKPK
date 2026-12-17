@@ -1,5 +1,6 @@
 import { CharacterClass } from './CharacterDatabase';
 import { HeroAnimState } from './characterRig';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 
 export type MovementCategoryId =
   | 'super_speed'
@@ -220,7 +221,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'SonicFlash',
     nameVi: 'Lôi Tốc Tướng Quân',
     titleVi: 'Thần Tốc Mặt Đất & Đột Kích Sấm Sét',
-    mappedClasses: ['Sát thủ', 'Võ sĩ quyền cước'],
+    mappedClasses: ['LÔI ĐẾ', 'HẮC ÁM'],
     accentColorHex: 0x38bdf8,
     trailStyle: 'sonic_ribbon',
     baseWalkSpeed: 8.5,
@@ -248,7 +249,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'SkySeraph',
     nameVi: 'Thiên Dực Thần Sứ',
     titleVi: 'Chúa Tể Bầu Trời & Khí Động Học',
-    mappedClasses: ['Kiếm tiên'],
+    mappedClasses: ['THIÊN KIẾM'],
     accentColorHex: 0xfef08a,
     trailStyle: 'feather_plume',
     baseWalkSpeed: 7.4,
@@ -276,7 +277,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'NinjaShinobi',
     nameVi: 'Ảnh Nhẫn Vô Hình',
     titleVi: 'Bậc Thầy Parkour, Chạy Tường & Phân Thân',
-    mappedClasses: ['Sát thủ', 'Kiếm khách'],
+    mappedClasses: ['ĐỘC VƯƠNG', 'HẮC ÁM'],
     accentColorHex: 0xa855f7,
     trailStyle: 'shadow_mist',
     baseWalkSpeed: 8.2,
@@ -304,7 +305,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'TitanColossus',
     nameVi: 'Cự Thần Chấn Địa',
     titleVi: 'Quán Tính Hạng Nặng & Va Chạm Thiên Thạch',
-    mappedClasses: ['Chiến binh', 'Quái vật chiến đấu'],
+    mappedClasses: ['ĐỊA THẠCH', 'CUỒNG THÚ'],
     accentColorHex: 0xf97316,
     trailStyle: 'seismic_dust',
     baseWalkSpeed: 6.8,
@@ -332,7 +333,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'VoidWraith',
     nameVi: 'Hư Không Quỷ Ảnh',
     titleVi: 'Dịch Chuyển Không Gian & Biến Ảnh Trọng Lực',
-    mappedClasses: ['Ma kiếm'],
+    mappedClasses: ['HUYẾT MA', 'KHÔNG GIAN'],
     accentColorHex: 0xc084fc,
     trailStyle: 'void_rift',
     baseWalkSpeed: 7.8,
@@ -360,7 +361,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'DragonSovereign',
     nameVi: 'Long Thần Ngự Không',
     titleVi: 'Bay Xoắn Ốc Hỏa Long & Xung Kích Bầu Trời',
-    mappedClasses: ['Long thần', 'Boss huyền thoại'],
+    mappedClasses: ['HỎA LONG', 'HỖN MANG'],
     accentColorHex: 0xef4444,
     trailStyle: 'dragon_flame',
     baseWalkSpeed: 7.5,
@@ -388,7 +389,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'AetherMage',
     nameVi: 'Huyền Quang Pháp Sư',
     titleVi: 'Khống Chế Trọng Lực, Lơ Lửng & Dịch Chuyển Trận Đồ',
-    mappedClasses: ['Pháp sư', 'Thiên sư'],
+    mappedClasses: ['BĂNG THẦN', 'LINH HỒN'],
     accentColorHex: 0x22d3ee,
     trailStyle: 'arcane_rune',
     baseWalkSpeed: 7.2,
@@ -416,7 +417,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'TempestRanger',
     nameVi: 'Phong Hành Thần Tiễn',
     titleVi: 'Ngự Phong Truy Kích & Xoay Đảo Trên Không',
-    mappedClasses: ['Cung thủ'],
+    mappedClasses: ['PHONG THẦN'],
     accentColorHex: 0x34d399,
     trailStyle: 'wind_gale',
     baseWalkSpeed: 8.0,
@@ -444,7 +445,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'CyberGunner',
     nameVi: 'Cơ Giáp Phản Lực',
     titleVi: 'Đẩy Phản Lực Jetpack, Trượt Điện & Móc Cáp Plasma',
-    mappedClasses: ['Xạ thủ'],
+    mappedClasses: ['CƠ GIỚI'],
     accentColorHex: 0x60a5fa,
     trailStyle: 'plasma_jet',
     baseWalkSpeed: 7.6,
@@ -472,7 +473,7 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
     archetypeId: 'GodEmperor',
     nameVi: 'Vĩnh Hằng Thần Đế',
     titleVi: 'Toàn Năng Thần Hành — Lục Địa, Đại Dương & Tinh Không',
-    mappedClasses: ['Võ tăng', 'Chiến binh nguyên tố'],
+    mappedClasses: ['THÁNH QUANG', 'HỖN MANG'],
     accentColorHex: 0xfacc15,
     trailStyle: 'celestial_gold',
     baseWalkSpeed: 8.4,
@@ -498,33 +499,48 @@ export const MOVEMENT_ARCHETYPES: MovementPhysicsProfile[] = [
   },
 ];
 
+for (let i = 0; i < MOVEMENT_ARCHETYPES.length; i++) {
+  const a = MOVEMENT_ARCHETYPES[i];
+  a.baseWalkSpeed = Number((a.baseWalkSpeed * ENGINE_TUNING_100.speedScaleGround).toFixed(2));
+  a.sprintSpeed = Number((a.sprintSpeed * ENGINE_TUNING_100.speedScaleSprint).toFixed(2));
+  a.superSpeed = Number((a.superSpeed * ENGINE_TUNING_100.speedScaleSuper).toFixed(2));
+  a.flightSpeed = Number((a.flightSpeed * ENGINE_TUNING_100.speedScaleFlight).toFixed(2));
+  a.flightClimbSpeed = Number((a.flightClimbSpeed * ENGINE_TUNING_100.flightClimbBoost).toFixed(2));
+  a.jumpVelocity = Number((a.jumpVelocity * 1.18).toFixed(2));
+  a.groundAccel = Number((a.groundAccel * 1.24).toFixed(2));
+  a.airAccel = Number((a.airAccel * 1.3).toFixed(2));
+  a.wallRunSpeed = Number((a.wallRunSpeed * 1.28).toFixed(2));
+  a.slideSpeed = Number((a.slideSpeed * 1.28).toFixed(2));
+  a.waterSpeed = Number((a.waterSpeed * 1.28).toFixed(2));
+}
+
 export const ARCHETYPE_BY_ID: Record<MovementArchetypeId, MovementPhysicsProfile> = Object.fromEntries(
   MOVEMENT_ARCHETYPES.map((a) => [a.archetypeId, a]),
 ) as Record<MovementArchetypeId, MovementPhysicsProfile>;
 
 const CLASS_TO_ARCHETYPE: Record<CharacterClass, MovementArchetypeId> = {
-  'Kiếm khách': 'NinjaShinobi',
-  'Võ tăng': 'GodEmperor',
-  'Sát thủ': 'SonicFlash',
-  'Pháp sư': 'AetherMage',
-  'Cung thủ': 'TempestRanger',
-  'Xạ thủ': 'CyberGunner',
-  'Chiến binh': 'TitanColossus',
-  'Long thần': 'DragonSovereign',
-  'Ma kiếm': 'VoidWraith',
-  'Kiếm tiên': 'SkySeraph',
-  'Thiên sư': 'AetherMage',
-  'Võ sĩ quyền cước': 'SonicFlash',
-  'Chiến binh nguyên tố': 'GodEmperor',
-  'Quái vật chiến đấu': 'TitanColossus',
-  'Boss huyền thoại': 'DragonSovereign',
+  'THIÊN KIẾM': 'SkySeraph',
+  'HỎA LONG': 'DragonSovereign',
+  'BĂNG THẦN': 'AetherMage',
+  'LÔI ĐẾ': 'SonicFlash',
+  'HẮC ÁM': 'NinjaShinobi',
+  'THÁNH QUANG': 'GodEmperor',
+  'CUỒNG THÚ': 'TitanColossus',
+  'PHONG THẦN': 'TempestRanger',
+  'ĐỊA THẠCH': 'TitanColossus',
+  'HUYẾT MA': 'VoidWraith',
+  'KHÔNG GIAN': 'VoidWraith',
+  'LINH HỒN': 'AetherMage',
+  'CƠ GIỚI': 'CyberGunner',
+  'ĐỘC VƯƠNG': 'NinjaShinobi',
+  'HỖN MANG': 'GodEmperor',
 };
 
 export function getMovementArchetypeForCharacter(charClass: CharacterClass, index = 0): MovementArchetypeId {
-  // Primary mapping by martial class, with deterministic diversity for duplicate classes across 5,000 heroes
   const base = CLASS_TO_ARCHETYPE[charClass];
-  if (charClass === 'Sát thủ' && index % 2 === 1) return 'NinjaShinobi';
-  if (charClass === 'Kiếm khách' && index % 3 === 2) return 'VoidWraith';
+  if (charClass === 'HẮC ÁM' && index % 2 === 1) return 'VoidWraith';
+  if (charClass === 'THIÊN KIẾM' && index % 3 === 2) return 'NinjaShinobi';
+  if (charClass === 'HỖN MANG' && index % 2 === 1) return 'DragonSovereign';
   return base || MOVEMENT_ARCHETYPES[index % MOVEMENT_ARCHETYPES.length].archetypeId;
 }
 

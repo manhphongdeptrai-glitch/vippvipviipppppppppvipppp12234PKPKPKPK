@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Bot,
   Camera,
   ChevronDown,
@@ -8,6 +9,8 @@ import {
   ChevronUp,
   CircleDot,
   Cpu,
+  Crown,
+  Flag,
   Flame,
   Grid,
   Heart,
@@ -29,16 +32,20 @@ import {
   Zap,
 } from 'lucide-react';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
+import { BossCodexModal } from './components/BossCodexModal';
 import { EquipmentDrawer } from './components/EquipmentDrawer';
 import { MinimapRadar } from './components/MinimapRadar';
 import { MovementGodModal } from './components/MovementGodModal';
 import { QuestDrawer } from './components/QuestDrawer';
 import { RosterModal } from './components/RosterModal';
+import { ScenarioModal } from './components/ScenarioModal';
 import { SkillLibraryModal } from './components/SkillLibraryModal';
 import { StudioInspectorModal } from './components/StudioInspectorModal';
+import { UpgradeStudioModal } from './components/UpgradeStudioModal';
 import { DEFAULT_APPEARANCE, INITIAL_INVENTORY, INITIAL_QUESTS } from './data/gameData';
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS } from './engine/AudioTypes';
 import { CHARACTER_DATABASE } from './engine/CharacterDatabase';
+import { loadRpgSaveState, PlayerRpgSaveState } from './engine/SaveSystem';
 import { GameEngine } from './engine/GameEngine';
 import { BattlefieldMapId } from './engine/MapManager';
 import {
@@ -145,13 +152,21 @@ const INITIAL_HUD: HudSnapshot = {
   streamSlots: [],
   boss: {
     active: false,
-    name: 'Ignis Rex — Chúa Tể Hắc Diện',
-    title: 'Giai Đoạn I · Hắc Diện Vương',
-    hp: 12500,
-    maxHp: 12500,
+    id: 'boss-012',
+    name: 'Tam Đầu Hỏa Long',
+    title: 'Rồng Lửa Ba Đầu Tối Cổ',
+    category: 'Rồng Hủy Diệt',
+    phaseTitle: 'Giai Đoạn I · Khởi Đầu',
+    hp: 16800,
+    maxHp: 16800,
     phase: 1,
     defeated: false,
   },
+  playerEvolutionTier: INITIAL_CHAR.defaultEvolutionTier,
+  activeScenario: null,
+  rpgEssence: 18,
+  defeatedBossCount: 0,
+  completedScenarioCount: 0,
   playerPos: { x: 0, y: 2, z: 120 },
   playerImmortal: true,
   dead: false,
@@ -181,6 +196,10 @@ const INITIAL_HUD: HudSnapshot = {
   audioUnlocked: false,
   audioBpm: 88,
   audioReverbEnv: 'outdoor',
+  commentatorLine: null,
+  avSyncActive: false,
+  activeParticles: 0,
+  crowdCount: 0,
 };
 
 function formatDuration(sec: number): string {
@@ -192,8 +211,6 @@ function formatDuration(sec: number): string {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const recordedChunksRef = useRef<Blob[]>([]);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [floatingDmgs, setFloatingDmgs] = useState<FloatingDamage[]>([]);
@@ -212,8 +229,20 @@ export default function App() {
   const [recordSeconds, setRecordSeconds] = useState(0);
 
   const [openModal, setOpenModal] = useState<
-    'none' | 'gear' | 'quests' | 'inspector' | 'roster' | 'maps' | 'skills' | 'movement' | 'audio'
+    | 'none'
+    | 'gear'
+    | 'quests'
+    | 'inspector'
+    | 'roster'
+    | 'maps'
+    | 'skills'
+    | 'movement'
+    | 'audio'
+    | 'bosses'
+    | 'scenarios'
+    | 'studio'
   >('none');
+  const [rpgSave, setRpgSave] = useState<PlayerRpgSaveState>(() => loadRpgSaveState());
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO_SETTINGS);
   const [movementKeybinds, setMovementKeybinds] = useState<MovementKeybinds>({
     ...DEFAULT_MOVEMENT_KEYBINDS,
@@ -244,6 +273,7 @@ export default function App() {
       onSpeechBubbles: (bubbles) => setSpeechBubbles(bubbles),
       onEnemyDefeated: (kind, xp, gold, name) => {
         showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
+        setRpgSave({ ...engine.getRpgSaveState() });
         setQuests((prev) =>
           prev.map((q) => {
             if (q.completed || q.targetType !== kind) return q;
@@ -256,16 +286,15 @@ export default function App() {
           }),
         );
       },
+      onToast: (msg) => showToast(msg),
       onWebGLContextLost: (lost) => setWebglLost(lost),
     });
 
     engineRef.current = engine;
+    setRpgSave({ ...engine.getRpgSaveState() });
     setSceneNodes(engine.getSceneSummary());
 
     return () => {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
       engine.dispose();
       engineRef.current = null;
     };
@@ -326,58 +355,45 @@ export default function App() {
   }, [inventory]);
 
   const handleToggleRecord = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const api = engine.getUpgradeStudioApi();
+
     if (recording) {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
+      api.stopSyncedRecording();
       setRecording(false);
       return;
     }
 
-    const canvas = engineRef.current?.getCanvasElement();
-    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
-      showToast('Trình duyệt hiện tại không hỗ trợ quay video WebGL trực tiếp');
-      return;
-    }
-
-    try {
-      const stream = canvas.captureStream(60);
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-          ? 'video/webm;codecs=vp8'
-          : 'video/webm';
-
-      recordedChunksRef.current = [];
-      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          recordedChunksRef.current.push(ev.data);
-        }
-      };
-      recorder.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
-        recordedChunksRef.current = [];
-        stream.getTracks().forEach((t) => t.stop());
+    const started = api.startSyncedRecording({
+      onFinished: (blob, filename, status) => {
+        setRecording(false);
         if (blob.size > 0) {
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `omega-realm-${Date.now()}.webm`;
+          a.download = filename;
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
           window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-          showToast('Đã xuất file video chiến đấu .webm thành công!');
+          showToast(
+            `Đã xuất ${filename} (${status.estimatedSizeMb} MB · Drift ${status.avDriftMs} ms)!`,
+          );
         }
-      };
-      recorder.start(250);
-      recorderRef.current = recorder;
+      },
+      onError: (msg) => {
+        setRecording(false);
+        showToast(msg);
+      },
+    });
+
+    if (started) {
       setRecording(true);
-      showToast('Đang quay video 60fps — Nhấn Dừng để tải file .webm');
-    } catch {
-      showToast('Không thể khởi tạo bộ quay video trên thiết bị này');
-      setRecording(false);
+      const st = api.getVideoStatus();
+      showToast(
+        `Đang quay đồng bộ A/V (${st.resolutionLabel} · ${st.targetFps}fps · ${st.audioTracks} audio track) — Nhấn Dừng để lưu!`,
+      );
     }
   }, [recording, showToast]);
 
@@ -611,13 +627,18 @@ export default function App() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="font-display font-bold text-sm text-[#f3d58a] truncate">{hud.characterName}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-300/60 text-[9px] font-bold text-purple-200 shrink-0">
+                      Evo {hud.playerEvolutionTier}/7
+                    </span>
                     {hud.playerImmortal && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-300/70 text-[9px] font-extrabold text-amber-200 shrink-0">
                         BẤT TỬ
                       </span>
                     )}
                   </div>
-                  <span className="font-mono-tabular text-[11px] text-[#efe6cf] shrink-0">{hud.gold} Vàng</span>
+                  <span className="font-mono-tabular text-[11px] text-[#efe6cf] shrink-0">
+                    {hud.gold}V · {hud.rpgEssence}TH
+                  </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#cbb88f] mt-0.5">
                   <span className="truncate">
@@ -871,28 +892,73 @@ export default function App() {
               </div>
             )}
 
+            {hud.activeScenario && (
+              <div className="pointer-events-auto w-[min(450px,86vw)] sro-panel rounded-lg px-3.5 py-2 border border-amber-400/60">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-amber-300 truncate">
+                    {hud.activeScenario.id} · {hud.activeScenario.objectiveLabel}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0 font-mono-tabular text-[11px] text-slate-200">
+                    <span>{hud.activeScenario.progressPct}%</span>
+                    <span>{hud.activeScenario.timeRemainingSec}s</span>
+                    <button
+                      onClick={() => engineRef.current?.stopScenario()}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-rose-500/30 text-[10px]"
+                    >
+                      Rời
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-1 h-1.5 w-full rounded-sm bg-[#161c28] overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-150"
+                    style={{ width: `${hud.activeScenario.progressPct}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px] text-slate-300">
+                  <span>Di chuyển: {hud.activeScenario.movementModeLabel}</span>
+                  <span className={hud.activeScenario.twistTriggered ? 'text-rose-300 font-bold' : 'text-slate-400'}>
+                    {hud.activeScenario.twistTriggered
+                      ? `Đang kích hoạt: ${hud.activeScenario.twistLabel}`
+                      : `Biến cố: ${hud.activeScenario.twistLabel}`}
+                  </span>
+                </div>
+              </div>
+            )}
+
             {hud.boss.active ? (
-              <div className="w-[min(420px,84vw)] sro-panel rounded-lg px-4 py-2">
+              <div className="w-[min(440px,86vw)] sro-panel rounded-lg px-4 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="px-1.5 py-0.5 rounded bg-[#7c1d13] border border-[#f3d58a]/60 text-[10px] font-bold text-[#f3d58a] shrink-0">
-                      BOSS
+                      PHASE {hud.boss.phase}/3
                     </span>
                     <span className="font-display text-sm font-bold text-[#f3d58a] truncate">{hud.boss.name}</span>
                   </div>
-                  <span className="text-[11px] text-[#cbb88f] shrink-0">{hud.boss.title}</span>
+                  <span className="text-[11px] text-[#cbb88f] truncate max-w-[190px]">
+                    {hud.boss.phaseTitle || hud.boss.title}
+                  </span>
                 </div>
                 <div className="mt-1.5 h-2.5 w-full rounded-sm sro-groove overflow-hidden">
                   <div
-                    className={`h-full transition-all duration-150 ${hud.boss.phase === 2 ? 'bg-red-500' : 'sro-hp-fill'}`}
+                    className={`h-full transition-all duration-150 ${
+                      hud.boss.phase === 3
+                        ? 'bg-fuchsia-500'
+                        : hud.boss.phase === 2
+                          ? 'bg-red-500'
+                          : 'sro-hp-fill'
+                    }`}
                     style={{ width: `${bossPct}%` }}
                   />
                 </div>
                 <div className="mt-1 flex justify-between text-[11px] font-mono-tabular text-[#cbb88f]">
                   <span>
-                    {hud.boss.hp} / {hud.boss.maxHp}
+                    {hud.boss.hp.toLocaleString('vi-VN')} / {hud.boss.maxHp.toLocaleString('vi-VN')}
                   </span>
-                  <span>{Math.round(bossPct)}%</span>
+                  <span>
+                    {hud.boss.category ? `${hud.boss.category} · ` : ''}
+                    {Math.round(bossPct)}%
+                  </span>
                 </div>
               </div>
             ) : (
@@ -994,6 +1060,20 @@ export default function App() {
               </button>
 
               <button
+                onClick={() => setOpenModal((m) => (m === 'bosses' ? 'none' : 'bosses'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-rose-500/70 bg-[#2a1216]/95 hover:bg-[#3f1920] text-xs font-bold text-rose-200 transition-colors whitespace-nowrap"
+              >
+                <Crown className="w-3.5 h-3.5 text-rose-400" /> 100 Boss ({hud.defeatedBossCount})
+              </button>
+
+              <button
+                onClick={() => setOpenModal((m) => (m === 'scenarios' ? 'none' : 'scenarios'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-amber-400/70 bg-[#2a2010]/95 hover:bg-[#3d2e17] text-xs font-bold text-amber-200 transition-colors whitespace-nowrap"
+              >
+                <Flag className="w-3.5 h-3.5 text-amber-400" /> 1.000 Kịch Bản ({hud.completedScenarioCount})
+              </button>
+
+              <button
                 onClick={() => setOpenModal((m) => (m === 'maps' ? 'none' : 'maps'))}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243] bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
               >
@@ -1030,6 +1110,15 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-xs font-semibold text-[#efe6cf] transition-colors whitespace-nowrap"
               >
                 <Cpu className="w-3.5 h-3.5 text-emerald-400" /> Kiến Trúc
+              </button>
+              <button
+                onClick={() => {
+                  engineRef.current?.unlockAudio();
+                  setOpenModal((m) => (m === 'studio' ? 'none' : 'studio'));
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-emerald-400/70 bg-[#10261c]/95 hover:bg-[#173628] text-xs font-bold text-emerald-200 transition-colors whitespace-nowrap"
+              >
+                <Activity className="w-3.5 h-3.5 text-emerald-300" /> AAA Studio
               </button>
               <button
                 onClick={() => {
@@ -1219,6 +1308,14 @@ export default function App() {
 
       {/* Collapsible Silkroad Bronze-Gold Action Underbar & EXP Strip */}
       <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[96vw]">
+        {hud.commentatorLine && !dockCollapsed && (
+          <div className="pointer-events-none mb-2 sro-panel rounded-md px-4 py-1.5 border border-sky-400/70 bg-[#0d1624]/95 text-center max-w-2xl">
+            <span className="text-[10px] font-bold text-sky-300 mr-2 uppercase">
+              {hud.commentatorLine.speaker}:
+            </span>
+            <span className="text-xs font-semibold text-white">{hud.commentatorLine.text}</span>
+          </div>
+        )}
         {hud.voiceLineText && !dockCollapsed && (
           <div className="pointer-events-none mb-2 sro-panel rounded-md px-4 py-1.5 border border-amber-300/60 bg-[#110e0a]/95 text-center max-w-xl">
             <span className="text-[10px] font-bold text-amber-300 mr-2">THOẠI CHIẾN TRƯỜNG:</span>
@@ -1464,10 +1561,39 @@ export default function App() {
         initialTab={openModal === 'maps' ? 'maps' : 'heroes'}
         activeCharacterId={hud.characterId}
         activeMapId={hud.mapId}
+        playerEvolutionTier={hud.playerEvolutionTier}
+        rpgEssence={hud.rpgEssence}
+        gold={hud.gold}
         onClose={() => setOpenModal('none')}
         onSelectCharacter={handleSelectCharacter}
+        onUpgradeEvolution={() => {
+          const res = engineRef.current?.upgradePlayerEvolution();
+          if (res && engineRef.current) {
+            setRpgSave({ ...engineRef.current.getRpgSaveState() });
+          }
+        }}
         onCastSkill={(slot) => engineRef.current?.triggerSkillSlot(slot)}
         onSelectMap={handleSelectMap}
+      />
+
+      <BossCodexModal
+        open={openModal === 'bosses'}
+        defeatedBossIds={rpgSave.defeatedBossIds}
+        activeBossId={hud.boss.id}
+        onClose={() => setOpenModal('none')}
+        onSpawnBoss={(bossId) => {
+          engineRef.current?.spawnBossById(bossId);
+        }}
+      />
+
+      <ScenarioModal
+        open={openModal === 'scenarios'}
+        activeScenarioId={hud.activeScenario?.id}
+        completedScenarioIds={rpgSave.completedScenarioIds}
+        onClose={() => setOpenModal('none')}
+        onStartScenario={(scenarioId) => {
+          engineRef.current?.startScenarioById(scenarioId);
+        }}
       />
 
       <EquipmentDrawer
@@ -1475,9 +1601,26 @@ export default function App() {
         onClose={() => setOpenModal('none')}
         appearance={appearance}
         inventory={inventory}
+        equippedWeaponId={rpgSave.equippedWeaponId}
+        equippedOutfitId={rpgSave.equippedOutfitId}
+        playerEvolutionTier={hud.playerEvolutionTier}
+        gold={hud.gold}
+        rpgEssence={hud.rpgEssence}
         onEquipItem={handleEquipItem}
         onUseConsumable={handleUseConsumable}
         onUpdateAppearance={handleUpdateAppearance}
+        onEquipVisualWeapon={(w) => {
+          engineRef.current?.equipVisualWeapon(w.id);
+          if (engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        }}
+        onEquipVisualOutfit={(o) => {
+          engineRef.current?.equipVisualOutfit(o.styleId);
+          if (engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        }}
+        onUpgradeEvolution={() => {
+          const res = engineRef.current?.upgradePlayerEvolution();
+          if (res && engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        }}
       />
 
       <QuestDrawer
@@ -1568,6 +1711,16 @@ export default function App() {
         }}
         onPreviewTest={(kind) => engineRef.current?.previewAudioTest(kind)}
         onPreviewSkill={(sig) => engineRef.current?.previewSkillSignature(sig)}
+      />
+
+      <UpgradeStudioModal
+        open={openModal === 'studio'}
+        onClose={() => setOpenModal('none')}
+        engine={engineRef.current}
+        recording={recording}
+        onToggleSyncedRecord={handleToggleRecord}
+        onQualityChange={(q) => setQuality(q)}
+        onToast={showToast}
       />
     </div>
   );

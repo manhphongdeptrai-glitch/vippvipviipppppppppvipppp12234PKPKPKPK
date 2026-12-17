@@ -8,6 +8,7 @@ import {
 import { SolidObstacle } from './environment';
 import { MovementEngine, MovementStepInput } from './MovementEngine';
 import { SkillConfig, SkillEffectType } from './SkillDatabase';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 
 export class AIController {
   private readonly _steer = new THREE.Vector3();
@@ -102,19 +103,21 @@ export class AIController {
       }
     }
 
-    // 4. Close-Quarters Agile Combat (<= 5.8m)
-    if (dist <= 5.8) {
+    // 4. Close-Quarters Agile & Acrobatic Combat (<= 6.2m)
+    if (dist <= 6.2) {
       const closePool: CombatMoveId[] = [
-        'running_slash',
-        'running_slash',
         'jump_attack',
+        'jump_attack',
+        'backflip_attack',
         'spin_attack',
         'side_dodge_strike',
         'multi_dir_attack',
+        'running_slash',
         'ground_slam',
       ];
-      if (hpRatio < 0.55) closePool.push('backflip_attack');
-      if (f.berserkTimer > 0 || f.heatScore > 25) closePool.push('ultimate_movement_combo');
+      if (f.berserkTimer > 0 || f.heatScore > 20 || hpRatio < 0.65) {
+        closePool.push('ultimate_movement_combo');
+      }
       const avail = closePool.filter((id) => (f.combatMoveCooldowns[id] || 0) <= 0);
       if (avail.length > 0) {
         const picked = avail[Math.floor(Math.random() * avail.length)];
@@ -374,17 +377,113 @@ export class AIController {
     const dz = target.pos.z - f.pos.z;
     const dist = distToTarget;
 
-    // Smoothly turn toward target
+    // Smoothly turn toward target (except during high-speed Breakaway escape)
     const desiredYaw = Math.atan2(dx, dz);
     let yawDiff = desiredYaw - f.yaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    f.yaw += yawDiff * Math.min(1, 12 * dt);
+    if (f.aiPhase !== 'BREAKAWAY') {
+      f.yaw += yawDiff * Math.min(1, 12 * dt);
+    }
 
     const hpRatio = f.hp / f.maxHp;
 
-    // Tactical Retreat / Kite for Low HP
-    if (hpRatio < 0.24 && dist < 5.5) {
+    // -------------------------------------------------------------------------
+    // Autonomous 3-Phase High-Speed Combat Loop: CLASH <-> BREAKAWAY <-> PURSUIT
+    // Fighters dynamically disengage 58m-138m away across hills/sky, then rocket back in!
+    // -------------------------------------------------------------------------
+    f.aiPhaseTimer -= dt;
+    if (f.aiPhase === 'CLASH') {
+      if (dist > ENGINE_TUNING_100.pursuitEngageMinDist) {
+        f.aiPhase = 'PURSUIT';
+        f.aiPhaseTimer = 4.2;
+      } else if (f.aiPhaseTimer <= 0 && dist < 16) {
+        f.aiPhase = 'BREAKAWAY';
+        f.aiPhaseTimer =
+          ENGINE_TUNING_100.breakawayDurationMinSec +
+          Math.random() * (ENGINE_TUNING_100.breakawayDurationMaxSec - ENGINE_TUNING_100.breakawayMinIntervalSec * 0 + (ENGINE_TUNING_100.breakawayDurationMaxSec - ENGINE_TUNING_100.breakawayDurationMinSec));
+        if (!f.combatMove && (f.combatMoveCooldowns['backflip_attack'] || 0) <= 0) {
+          combat.startDynamicCombatMove(f, 'backflip_attack', target.pos, 1);
+        }
+        if (this.movementEngine) {
+          // Pick an outward direction biased away from target & safely inside arena boundary
+          let outX = -dx / Math.max(0.01, dist);
+          let outZ = -dz / Math.max(0.01, dist);
+          const radial = Math.hypot(f.pos.x, f.pos.z);
+          if (radial > arenaRadius * 0.72) {
+            outX = outX * 0.35 - (f.pos.x / radial) * 0.85;
+            outZ = outZ * 0.35 - (f.pos.z / radial) * 0.85;
+          } else {
+            const sideAng = (f.charDef.index % 2 === 0 ? 1 : -1) * 0.42;
+            const cA = Math.cos(sideAng);
+            const sA = Math.sin(sideAng);
+            const rx = outX * cA - outZ * sA;
+            const rz = outX * sA + outZ * cA;
+            outX = rx;
+            outZ = rz;
+          }
+          const ol = Math.max(0.01, Math.hypot(outX, outZ));
+          f.dodgeDir.set(outX / ol, 0, outZ / ol);
+          f.yaw = Math.atan2(f.dodgeDir.x, f.dodgeDir.z);
+          this._yawRef.yaw = f.yaw;
+          const tHint = { id: target.id, name: target.name, pos: target.pos, radius: target.radius };
+          if (f.movement.cooldowns[14] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'spiral_flight', f.pos, this._yawRef, obstacles, tHint);
+          } else if (f.movement.cooldowns[18] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'world_travel', f.pos, this._yawRef, obstacles, tHint);
+          } else if (f.movement.cooldowns[8] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'lightning_dash', f.pos, this._yawRef, obstacles, tHint);
+          }
+        }
+      }
+    } else if (f.aiPhase === 'BREAKAWAY') {
+      if (f.aiPhaseTimer <= 0 || dist >= ENGINE_TUNING_100.breakawayTargetMaxDist || dist >= ENGINE_TUNING_100.breakawayTargetMinDist && Math.random() < 0.04) {
+        f.aiPhase = 'PURSUIT';
+        f.aiPhaseTimer = 4.8;
+        f.yaw = desiredYaw;
+      } else {
+        f.aiState = 'RETREAT';
+        let escX = f.dodgeDir.x;
+        let escZ = f.dodgeDir.z;
+        const radial = Math.hypot(f.pos.x, f.pos.z);
+        if (radial > arenaRadius * 0.8) {
+          escX = -f.pos.x / radial;
+          escZ = -f.pos.z / radial;
+          f.dodgeDir.set(escX, 0, escZ);
+        }
+        if (this.movementEngine && dist < ENGINE_TUNING_100.breakawayTargetMinDist) {
+          this._yawRef.yaw = Math.atan2(escX, escZ);
+          if (f.movement.cooldowns[8] <= 0 && Math.random() < 0.14) {
+            this.movementEngine.executeMovementSkill(f.movement, 'lightning_dash', f.pos, this._yawRef, obstacles);
+          } else if (f.movement.cooldowns[4] <= 0 && dist < 32 && Math.random() < 0.08) {
+            this.movementEngine.executeMovementSkill(f.movement, 'teleport_dash', f.pos, this._yawRef, obstacles);
+          } else if (f.movement.cooldowns[0] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'super_speed', f.pos, this._yawRef, obstacles);
+          }
+        }
+        const breakawayInput: MovementStepInput = {
+          moveX: escX,
+          moveZ: escZ,
+          hasInput: true,
+          sprintHeld: true,
+          ascendHeld: f.movement.isFlying && f.pos.y < 14,
+          descendHeld: false,
+        };
+        f.animTimer += dt;
+        combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 1, breakawayInput, allTargets, applyDamageFn);
+        return;
+      }
+    } else if (f.aiPhase === 'PURSUIT') {
+      if (dist <= 7.5 || f.aiPhaseTimer <= 0) {
+        f.aiPhase = 'CLASH';
+        f.aiPhaseTimer =
+          ENGINE_TUNING_100.breakawayMinIntervalSec +
+          Math.random() * (ENGINE_TUNING_100.breakawayMaxIntervalSec - ENGINE_TUNING_100.breakawayMinIntervalSec);
+      }
+    }
+
+    // Tactical Retreat / Kite for Critical Low HP
+    if (hpRatio < 0.2 && dist < 5.5) {
       f.aiState = 'RETREAT';
       const len = Math.max(0.01, dist);
       if (Math.random() < 0.08 && !f.combatMove) {
@@ -408,8 +507,19 @@ export class AIController {
     const chosenSkill = this.chooseBestSkill(f, target, dist);
     const engageRange = Math.max(chosenSkill.castRange, f.charDef.preferredRange);
 
-    if (!f.combatMove && dist <= Math.max(6.2, chosenSkill.castRange + target.radius * 0.6)) {
-      // 58% chance for agile dynamic combat move (or always when basic slot 1 is chosen), 42% for signature RPG skill!
+    if (f.aiPhase !== 'PURSUIT' && !f.combatMove && dist <= Math.max(6.4, chosenSkill.castRange + target.radius * 0.6)) {
+      // Dynamic aerial chain: mid-air fighters occasionally double-jump or engage spiral flight!
+      if (this.movementEngine && !f.grounded && f.movement.jumpCount < f.movement.profile.maxJumps && Math.random() < 0.14) {
+        this._yawRef.yaw = f.yaw;
+        this.movementEngine.executeMovementSkill(f.movement, 'multi_jump', f.pos, this._yawRef, obstacles, {
+          id: target.id,
+          name: target.name,
+          pos: target.pos,
+          radius: target.radius,
+        });
+        f.yaw = this._yawRef.yaw;
+      }
+
       if (chosenSkill.slot === 1 || Math.random() < 0.58) {
         if (this.tryPickDynamicCombatMove(f, target, dist, combat)) {
           f.aiState = 'ATTACK';
@@ -428,36 +538,38 @@ export class AIController {
       }
     }
 
-    // Mid-range dynamic gap-closers even while pursuing
-    if (dist > 6.5 && dist < 20 && !f.combatMove && Math.random() < 0.08) {
+    // Mid-range dynamic gap-closers & aerial leaps while pursuing
+    if (dist > 6.2 && dist < 32 && !f.combatMove && Math.random() < 0.15) {
       this.tryPickDynamicCombatMove(f, target, dist, combat);
     }
 
-    // Approach or Chase toward engageRange using Smart Pursuit System
-    f.aiState = dist > engageRange * 1.5 ? 'CHASE' : 'APPROACH';
+    // Approach or High-Speed Long-Range Pursuit toward target
+    f.aiState = dist > engageRange * 1.35 ? 'CHASE' : 'APPROACH';
     let moveInput: MovementStepInput | undefined;
     if (this.movementEngine) {
       this._yawRef.yaw = f.yaw;
+      const tHint = { id: target.id, name: target.name, pos: target.pos, radius: target.radius };
       moveInput = this.movementEngine.computePursuitSteering(
         f.movement,
         f.pos,
         this._yawRef,
-        { id: target.id, name: target.name, pos: target.pos, radius: target.radius },
+        tHint,
         obstacles,
         dt,
-        dist > engageRange * 1.15,
+        dist > engageRange * 1.05 || f.aiPhase === 'PURSUIT',
       );
       f.yaw = this._yawRef.yaw;
-      if (f.movement.isFlying && dist < engageRange * 0.9 && target.pos.y - f.pos.y < 1.5) {
-        f.movement.isFlying = false;
+      if (dist > 22 && f.movement.cooldowns[15] <= 0 && !f.movement.pursuitActive) {
+        this.movementEngine.executeMovementSkill(f.movement, 'hunter_pursuit', f.pos, this._yawRef, obstacles, tHint);
+      } else if (dist > 10 && f.movement.grounded && f.movement.cooldowns[1] <= 0 && Math.random() < 0.045) {
+        this.movementEngine.executeMovementSkill(f.movement, 'free_flight', f.pos, this._yawRef, obstacles, tHint);
+      } else if (dist > 8 && f.movement.grounded && f.movement.cooldowns[2] <= 0 && Math.random() < 0.045) {
+        this.movementEngine.executeMovementSkill(f.movement, 'super_jump', f.pos, this._yawRef, obstacles, tHint);
+      } else if (dist > 16 && f.movement.cooldowns[14] <= 0 && Math.random() < 0.05) {
+        this.movementEngine.executeMovementSkill(f.movement, 'spiral_flight', f.pos, this._yawRef, obstacles, tHint);
       }
-      if (dist > 18 && f.movement.cooldowns[14] <= 0 && Math.random() < 0.015) {
-        this.movementEngine.executeMovementSkill(f.movement, 'spiral_flight', f.pos, this._yawRef, obstacles, {
-          id: target.id,
-          name: target.name,
-          pos: target.pos,
-          radius: target.radius,
-        });
+      if (f.movement.isFlying && dist < 4.2 && target.pos.y - f.pos.y < -2.2 && Math.random() < 0.04) {
+        f.movement.isFlying = false;
       }
     } else {
       this._steer.set(dx / Math.max(0.01, dist), 0, dz / Math.max(0.01, dist));

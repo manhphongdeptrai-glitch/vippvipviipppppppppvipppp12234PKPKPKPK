@@ -13,7 +13,11 @@ export interface MaterialLibrary {
   crystal: THREE.MeshStandardMaterial;
   runeGlow: THREE.MeshStandardMaterial;
   emberCore: THREE.MeshStandardMaterial;
-  windShaderUniforms: { uTime: { value: number } };
+  windShaderUniforms: {
+    uTime: { value: number };
+    uShockOrigin: { value: THREE.Vector3 };
+    uShockStrength: { value: number };
+  };
   dispose: () => void;
 }
 
@@ -21,7 +25,11 @@ export function createMaterialLibrary(
   textures: ProceduralTextureSet,
   _isSoftwareGl: boolean,
 ): MaterialLibrary {
-  const windShaderUniforms = { uTime: { value: 0 } };
+  const windShaderUniforms = {
+    uTime: { value: 0 },
+    uShockOrigin: { value: new THREE.Vector3() },
+    uShockStrength: { value: 0 },
+  };
 
   const terrain = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -68,6 +76,32 @@ export function createMaterialLibrary(
     metalness: 0.02,
     flatShading: true,
   });
+  foliage.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windShaderUniforms.uTime;
+    shader.uniforms.uShockOrigin = windShaderUniforms.uShockOrigin;
+    shader.uniforms.uShockStrength = windShaderUniforms.uShockStrength;
+    shader.vertexShader = 'uniform float uTime;\nuniform vec3 uShockOrigin;\nuniform float uShockStrength;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `
+      #include <begin_vertex>
+      vec3 fSeed = vec3(0.0);
+      #ifdef USE_INSTANCING
+        fSeed = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      #endif
+      float fHeight = clamp((position.y - 2.0) * 0.15, 0.0, 1.0);
+      transformed.x += sin(uTime * 1.4 + fSeed.x * 0.2) * fHeight * 0.16;
+      if (uShockStrength > 0.01) {
+        vec2 toLeaf = fSeed.xz - uShockOrigin.xz;
+        float dist = length(toLeaf);
+        float falloff = exp(-dist * 0.055) * uShockStrength;
+        vec2 pushDir = dist > 0.1 ? toLeaf / dist : vec2(1.0, 0.0);
+        transformed.x += pushDir.x * falloff * fHeight * 0.9;
+        transformed.z += pushDir.y * falloff * fHeight * 0.9;
+      }
+      `,
+    );
+  };
 
   // Wind-swaying grass blade material via onBeforeCompile
   const grassBlade = new THREE.MeshStandardMaterial({
@@ -78,7 +112,9 @@ export function createMaterialLibrary(
   });
   grassBlade.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windShaderUniforms.uTime;
-    shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader;
+    shader.uniforms.uShockOrigin = windShaderUniforms.uShockOrigin;
+    shader.uniforms.uShockStrength = windShaderUniforms.uShockStrength;
+    shader.vertexShader = 'uniform float uTime;\nuniform vec3 uShockOrigin;\nuniform float uShockStrength;\n' + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace(
       '#include <begin_vertex>',
       `
@@ -91,6 +127,14 @@ export function createMaterialLibrary(
       float wave = sin(uTime * 2.2 + worldSeed.x * 0.35 + worldSeed.z * 0.28);
       transformed.x += wave * swayFactor * swayFactor * 0.22;
       transformed.z += cos(uTime * 1.7 + worldSeed.z * 0.4) * swayFactor * 0.12;
+      if (uShockStrength > 0.01) {
+        vec2 toBlade = worldSeed.xz - uShockOrigin.xz;
+        float d = length(toBlade);
+        float impulse = exp(-d * 0.07) * uShockStrength;
+        vec2 dir = d > 0.05 ? toBlade / d : vec2(1.0, 0.0);
+        transformed.x += dir.x * impulse * swayFactor * 0.65;
+        transformed.z += dir.y * impulse * swayFactor * 0.65;
+      }
       `,
     );
   };

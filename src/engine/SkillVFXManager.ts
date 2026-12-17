@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SkillDefinition, SkillRegistry, SkillVfxQualityTier } from './SkillCore';
 import { TerrainSystem } from './terrain';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 
 export type UltimateStageIndex = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
@@ -190,9 +191,9 @@ export class SkillVFXManager {
             float swirl = sin(vLocal.x * 9.0 + vLocal.z * 9.0 + uTime * 11.0) * 0.5 + 0.5;
             float fade = sin(clamp(uProgress, 0.0, 1.0) * 3.14159);
             vec3 plasmaCol = mix(uCoreColor, uEdgeColor, clamp(fresnel * 1.15 + swirl * 0.25, 0.0, 1.0));
-            // Black hole mode darkens center while keeping glowing event horizon rim
-            vec3 finalCol = mix(plasmaCol * 1.55, uEdgeColor * fresnel * 2.2, uSingularity * (1.0 - fresnel));
-            float alpha = clamp((0.62 + fresnel * 0.65) * fade, 0.0, 0.96);
+            // Black hole mode darkens center while keeping glowing event horizon rim (calibrated to prevent bloom blowout)
+            vec3 finalCol = mix(plasmaCol * ${ENGINE_TUNING_100.vfxHdr.energyCoreGain.toFixed(2)}, uEdgeColor * fresnel * ${ENGINE_TUNING_100.vfxHdr.singularityGain.toFixed(2)}, uSingularity * (1.0 - fresnel));
+            float alpha = clamp((0.46 + fresnel * 0.45) * fade, 0.0, ${ENGINE_TUNING_100.vfxHdr.energyCoreMaxAlpha.toFixed(2)});
             gl_FragColor = vec4(finalCol, alpha);
           }
         `,
@@ -223,7 +224,7 @@ export class SkillVFXManager {
         const mat = new THREE.MeshBasicMaterial({
           color: 0x38bdf8,
           transparent: true,
-          opacity: 0.9,
+          opacity: ENGINE_TUNING_100.vfxHdr.orbitalOpacity,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         });
@@ -282,15 +283,15 @@ export class SkillVFXManager {
             float wave = sin(vUv.y * 18.0 - uTime * 28.0) * 0.5 + 0.5;
             float spiral = sin(vUv.x * 12.56 + vUv.y * 10.0 - uTime * 18.0) * 0.5 + 0.5;
             float fade = 1.0 - smoothstep(0.55, 1.0, uProgress);
-            float alpha = clamp((0.45 + wave * 0.35 + spiral * 0.25) * fade, 0.0, 0.95);
-            gl_FragColor = vec4(mix(uColor, vec3(1.0), wave * 0.45) * 1.6, alpha);
+            float alpha = clamp((0.36 + wave * 0.28 + spiral * 0.2) * fade, 0.0, 0.78);
+            gl_FragColor = vec4(mix(uColor, vec3(1.0), wave * ${ENGINE_TUNING_100.vfxHdr.plasmaBeamWhiteMix.toFixed(2)}) * ${ENGINE_TUNING_100.vfxHdr.plasmaBeamGain.toFixed(2)}, alpha);
           }
         `,
       });
       const coreMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.92,
+        opacity: ENGINE_TUNING_100.vfxHdr.plasmaBeamCoreOpacity,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -375,7 +376,7 @@ export class SkillVFXManager {
     slot.spinSpeed = spinSpeed;
     for (let r = 0; r < slot.mats.length; r++) {
       slot.mats[r].color.setHex(r === 1 ? accentHex : colorHex);
-      slot.mats[r].opacity = 0.9;
+      slot.mats[r].opacity = ENGINE_TUNING_100.vfxHdr.orbitalOpacity;
     }
     slot.group.position.set(x, y + 1.35, z);
     slot.group.scale.setScalar(radius * 0.45);
@@ -409,7 +410,7 @@ export class SkillVFXManager {
     slot.width = width;
     slot.uniforms.uColor.value.setHex(colorHex);
     slot.uniforms.uProgress.value = 0;
-    slot.coreMat.opacity = 0.92;
+    slot.coreMat.opacity = ENGINE_TUNING_100.vfxHdr.plasmaBeamCoreOpacity;
     slot.group.position.copy(this._midVec);
     slot.group.quaternion.copy(this._quat);
     slot.group.scale.set(width, len, width);
@@ -520,6 +521,11 @@ export class SkillVFXManager {
     const accCol = vfx.accentColorHex;
     const pCount = this.budget.scaledCount(vfx.particleCount);
     const secondary = this.budget.allowSecondaryLayers();
+    const nearWater = this.terrain.isWaterAt(impactPos.x, impactPos.z);
+
+    if (radius >= 4.2 || vfx.hasGroundCrack || nearWater) {
+      this.vfx.spawnEnvironmentShock(impactPos.x, impactPos.y, impactPos.z, radius, skill.element, nearWater);
+    }
 
     switch (vfx.pattern) {
       case 'pierce_thrust': {
@@ -749,11 +755,12 @@ export class SkillVFXManager {
         o.active = false;
         o.group.visible = false;
       } else {
-        o.group.rotation.y += dt * o.spinSpeed;
-        o.group.rotation.x += dt * o.spinSpeed * 0.45;
+        o.group.rotation.y += dt * o.spinSpeed * 1.25;
+        o.group.rotation.x += dt * o.spinSpeed * 0.55;
+        o.group.rotation.z += dt * o.spinSpeed * 0.35;
         for (let r = 0; r < o.rings.length; r++) {
-          o.rings[r].rotation.z += dt * (r % 2 === 0 ? 4.5 : -5.5);
-          o.mats[r].opacity = (1 - Math.max(0, (t - 0.55) / 0.45)) * 0.9;
+          o.rings[r].rotation.z += dt * (r % 2 === 0 ? 5.6 : -6.8);
+          o.mats[r].opacity = (1 - Math.max(0, (t - 0.55) / 0.45)) * ENGINE_TUNING_100.vfxHdr.orbitalOpacity;
         }
         const sc = THREE.MathUtils.lerp(o.radius * 0.45, o.radius, Math.min(1, t * 2.8));
         o.group.scale.setScalar(sc);
@@ -772,7 +779,7 @@ export class SkillVFXManager {
       } else {
         b.uniforms.uTime.value = elapsed;
         b.uniforms.uProgress.value = t;
-        b.coreMat.opacity = (1 - t) * 0.92;
+        b.coreMat.opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.plasmaBeamCoreOpacity;
       }
     }
 
@@ -844,7 +851,7 @@ export class SkillVFXManager {
         seq.currentStage = 7; // SHOCKWAVE
         this.vfx.spawnEnergyDome(targetPos.x, ty, targetPos.z, vfx.edgeColorHex, rad * 1.18, 0.78);
         this.vfx.spawnShockwave(targetPos.x, ty, targetPos.z, vfx.coreColorHex, 0.6, rad * 1.35, 0.58);
-        this.vfx.spawnDebrisDust(targetPos.x, ty, targetPos.z, rad * 0.8, this.budget.scaledCount(14));
+        this.vfx.spawnEnvironmentShock(targetPos.x, ty, targetPos.z, rad, skill.element, this.terrain.isWaterAt(targetPos.x, targetPos.z));
         seq.onStageEvent?.(7, skill, targetPos);
         this.stageAudioCb?.(7, skill, targetPos);
       }

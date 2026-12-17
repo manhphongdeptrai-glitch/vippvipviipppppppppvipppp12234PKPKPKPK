@@ -1,3 +1,6 @@
+import { EvolutionTier } from '../engine/EvolutionDatabase';
+import { ScenarioHudSnapshot } from '../engine/BattleDirector';
+
 export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra' | 'cinematic';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 export type BiomeId = 'citadel' | 'forest' | 'river' | 'ruins' | 'arena' | 'highlands';
@@ -193,13 +196,21 @@ export interface HudSnapshot {
   streamSlots: StreamSlotInfo[];
   boss: {
     active: boolean;
+    id?: string;
     name: string;
     title: string;
+    category?: string;
+    phaseTitle?: string;
     hp: number;
     maxHp: number;
-    phase: 1 | 2;
+    phase: 1 | 2 | 3;
     defeated: boolean;
   };
+  playerEvolutionTier: EvolutionTier;
+  activeScenario: ScenarioHudSnapshot | null;
+  rpgEssence: number;
+  defeatedBossCount: number;
+  completedScenarioCount: number;
   playerPos: { x: number; y: number; z: number };
   playerImmortal: boolean;
   dead: boolean;
@@ -232,6 +243,17 @@ export interface HudSnapshot {
   audioUnlocked: boolean;
   audioBpm: number;
   audioReverbEnv: string;
+  // AAA UPGRADE STUDIO & AI COMMENTATOR Telemetry
+  commentatorLine?: {
+    id: number;
+    speaker: string;
+    role: 'main' | 'cohost';
+    text: string;
+    event: string;
+  } | null;
+  avSyncActive?: boolean;
+  activeParticles?: number;
+  crowdCount?: number;
 }
 
 export interface SceneNodeSummary {

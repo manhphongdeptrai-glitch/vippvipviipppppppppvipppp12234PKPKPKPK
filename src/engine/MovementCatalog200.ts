@@ -679,189 +679,189 @@ function buildMovementCatalog200(): MovementSkillDefinition[] {
 
       switch (behavior) {
         case 'speed_burst':
-          speedMultiplier = 1.75 * flavor.speedBias;
-          impulseForward = 12 * flavor.impulseBias;
-          duration = 4.2;
-          afterimageInterval = 0.09;
-          cooldown = 4.5 * flavor.cooldownBias;
-          staminaCost = 18;
-          break;
-        case 'flight_toggle':
-          speedMultiplier = 1.35 * flavor.flightBias;
-          impulseUp = 10.5 * flavor.jumpBias;
-          duration = 12.0;
-          gravityOverride = 0;
-          cooldown = 1.2;
-          staminaCost = 8;
-          break;
-        case 'super_jump':
-          speedMultiplier = 1.15;
-          impulseForward = 8 * flavor.impulseBias;
-          impulseUp = 21.5 * flavor.jumpBias;
-          duration = 1.3;
-          aoeImpactRadius = 4.5;
-          aoeDamageMult = 0.45;
-          cooldown = 3.2 * flavor.cooldownBias;
+          speedMultiplier = 1.95 * flavor.speedBias;
+          impulseForward = 18 * flavor.impulseBias;
+          duration = 4.6;
+          afterimageInterval = 0.08;
+          cooldown = 3.4 * flavor.cooldownBias;
           staminaCost = 16;
           break;
+        case 'flight_toggle':
+          speedMultiplier = 1.55 * flavor.flightBias;
+          impulseUp = 15.5 * flavor.jumpBias;
+          duration = 14.0;
+          gravityOverride = 0;
+          cooldown = 0.9;
+          staminaCost = 6;
+          break;
+        case 'super_jump':
+          speedMultiplier = 1.25;
+          impulseForward = 13 * flavor.impulseBias;
+          impulseUp = 26.0 * flavor.jumpBias;
+          duration = 1.35;
+          aoeImpactRadius = 4.8;
+          aoeDamageMult = 0.45;
+          cooldown = 2.4 * flavor.cooldownBias;
+          staminaCost = 14;
+          break;
         case 'parkour_vault':
-          speedMultiplier = 1.35 * flavor.speedBias;
-          impulseForward = 14 * flavor.impulseBias;
-          impulseUp = 13.5 * flavor.jumpBias;
+          speedMultiplier = 1.48 * flavor.speedBias;
+          impulseForward = 18 * flavor.impulseBias;
+          impulseUp = 15.5 * flavor.jumpBias;
           duration = 3.5;
-          gravityOverride = 0.62;
+          gravityOverride = 0.6;
+          cooldown = 2.2 * flavor.cooldownBias;
+          staminaCost = 10;
+          break;
+        case 'teleport':
+          speedMultiplier = 1.35;
+          range = Math.round(38 * flavor.impulseBias);
+          impulseForward = range;
+          duration = 0.45;
+          cloneCount = 3;
+          aoeImpactRadius = 4.2;
+          aoeDamageMult = 0.65;
+          cooldown = 2.8 * flavor.cooldownBias;
+          staminaCost = 18;
+          break;
+        case 'slide':
+          speedMultiplier = 1.85 * flavor.speedBias;
+          impulseForward = 26 * flavor.impulseBias;
+          duration = 1.05;
+          afterimageInterval = 0.07;
+          cooldown = 1.9 * flavor.cooldownBias;
+          staminaCost = 10;
+          break;
+        case 'aerial_spin':
+          speedMultiplier = 1.45 * flavor.flightBias;
+          impulseForward = 20 * flavor.impulseBias;
+          impulseUp = 13.5 * flavor.jumpBias;
+          duration = 1.25;
+          spiralRadius = 3.2;
+          spiralRpm = 3.4;
+          aoeImpactRadius = 5.0;
+          aoeDamageMult = 0.72;
+          cooldown = 2.5 * flavor.cooldownBias;
+          staminaCost = 14;
+          break;
+        case 'grapple':
+          speedMultiplier = 1.85 * flavor.impulseBias;
+          range = 75;
+          impulseUp = 11.5 * flavor.jumpBias;
+          duration = 1.0;
           cooldown = 2.8 * flavor.cooldownBias;
           staminaCost = 12;
           break;
-        case 'teleport':
-          speedMultiplier = 1.25;
-          range = Math.round(20 * flavor.impulseBias);
-          impulseForward = range;
-          duration = 0.45;
-          cloneCount = 2;
-          aoeImpactRadius = 3.8;
-          aoeDamageMult = 0.65;
-          cooldown = 4.0 * flavor.cooldownBias;
-          staminaCost = 20;
-          break;
-        case 'slide':
-          speedMultiplier = 1.68 * flavor.speedBias;
-          impulseForward = 19 * flavor.impulseBias;
-          duration = 0.95;
-          afterimageInterval = 0.08;
-          cooldown = 2.5 * flavor.cooldownBias;
-          staminaCost = 12;
-          break;
-        case 'aerial_spin':
-          speedMultiplier = 1.25 * flavor.flightBias;
-          impulseForward = 14 * flavor.impulseBias;
-          impulseUp = 9.5 * flavor.jumpBias;
-          duration = 1.1;
-          spiralRadius = 2.6;
-          spiralRpm = 2.8;
-          aoeImpactRadius = 4.6;
-          aoeDamageMult = 0.72;
-          cooldown = 3.4 * flavor.cooldownBias;
-          staminaCost = 15;
-          break;
-        case 'grapple':
-          speedMultiplier = 1.6 * flavor.impulseBias;
-          range = 48;
-          impulseUp = 8.5 * flavor.jumpBias;
-          duration = 0.95;
-          cooldown = 3.6 * flavor.cooldownBias;
-          staminaCost = 14;
-          break;
         case 'lightning_dash':
-          speedMultiplier = 2.15 * flavor.speedBias;
-          impulseForward = 26 * flavor.impulseBias;
-          duration = 0.42;
-          afterimageInterval = 0.055;
-          aoeImpactRadius = 3.2;
+          speedMultiplier = 2.35 * flavor.speedBias;
+          impulseForward = 38 * flavor.impulseBias;
+          duration = 0.48;
+          afterimageInterval = 0.05;
+          aoeImpactRadius = 3.6;
           aoeDamageMult = 0.55;
-          cooldown = 2.4 * flavor.cooldownBias;
-          staminaCost = 15;
+          cooldown = 1.75 * flavor.cooldownBias;
+          staminaCost = 12;
           break;
         case 'wall_run':
-          speedMultiplier = 1.48 * flavor.speedBias;
-          impulseForward = 12;
-          impulseUp = 4.5;
-          duration = 4.0;
-          gravityOverride = 0.16;
-          cooldown = 2.6 * flavor.cooldownBias;
-          staminaCost = 12;
+          speedMultiplier = 1.62 * flavor.speedBias;
+          impulseForward = 16;
+          impulseUp = 6.5;
+          duration = 4.2;
+          gravityOverride = 0.14;
+          cooldown = 2.1 * flavor.cooldownBias;
+          staminaCost = 10;
           break;
         case 'meteor_drop':
-          speedMultiplier = 1.2;
-          impulseUp = 15.5;
+          speedMultiplier = 1.3;
+          impulseUp = 18.5;
           duration = 1.65;
-          gravityOverride = 2.2;
-          aoeImpactRadius = Math.round(9.5 * flavor.impulseBias);
+          gravityOverride = 2.25;
+          aoeImpactRadius = Math.round(10.0 * flavor.impulseBias);
           aoeDamageMult = 1.55;
-          cooldown = 5.5 * flavor.cooldownBias;
-          staminaCost = 24;
-          break;
-        case 'hover':
-          speedMultiplier = 1.1 * flavor.flightBias;
-          impulseUp = 4.5;
-          duration = 5.5;
-          gravityOverride = 0.04;
-          cooldown = 3.0 * flavor.cooldownBias;
-          staminaCost = 10;
-          break;
-        case 'multi_jump':
-          speedMultiplier = 1.2 * flavor.jumpBias;
-          impulseForward = 8;
-          impulseUp = 15.5 * flavor.jumpBias;
-          duration = 1.2;
-          cooldown = 2.0 * flavor.cooldownBias;
-          staminaCost = 10;
-          break;
-        case 'water_run':
-          speedMultiplier = 1.62 * flavor.speedBias;
-          impulseForward = 13;
-          duration = 6.5;
-          cooldown = 3.2 * flavor.cooldownBias;
-          staminaCost = 12;
-          break;
-        case 'spiral_flight':
-          speedMultiplier = 1.52 * flavor.flightBias;
-          impulseForward = 16;
-          impulseUp = 11 * flavor.flightBias;
-          duration = 3.6;
-          gravityOverride = 0;
-          spiralRadius = 4.2 + (aIdx % 3) * 0.8;
-          spiralRpm = 1.85 + (aIdx % 4) * 0.25;
-          cooldown = 4.8 * flavor.cooldownBias;
-          staminaCost = 20;
-          break;
-        case 'pursuit_lock':
-          speedMultiplier = 1.55 * flavor.speedBias;
-          range = 90;
-          duration = 7.0;
-          cooldown = 2.2;
-          staminaCost = 10;
-          break;
-        case 'aerial_chase':
-          speedMultiplier = 1.68 * flavor.flightBias;
-          impulseUp = 12.5 * flavor.jumpBias;
-          range = 95;
-          duration = 5.2;
-          gravityOverride = 0;
-          cooldown = 3.8 * flavor.cooldownBias;
-          staminaCost = 16;
-          break;
-        case 'shadow_step':
-          speedMultiplier = 1.45 * flavor.speedBias;
-          range = 24;
-          duration = 5.0;
-          cloneCount = 3 + (aIdx % 3);
-          afterimageInterval = 0.07;
-          cooldown = 4.2 * flavor.cooldownBias;
-          staminaCost = 18;
-          break;
-        case 'world_travel':
-          speedMultiplier = 2.4 * flavor.speedBias;
-          impulseForward = 32;
-          impulseUp = 14;
-          range = 180;
-          duration = 6.0;
-          gravityOverride = 0.08;
-          cooldown = 6.5 * flavor.cooldownBias;
+          cooldown = 4.5 * flavor.cooldownBias;
           staminaCost = 22;
           break;
+        case 'hover':
+          speedMultiplier = 1.25 * flavor.flightBias;
+          impulseUp = 6.5;
+          duration = 5.5;
+          gravityOverride = 0.04;
+          cooldown = 2.4 * flavor.cooldownBias;
+          staminaCost = 8;
+          break;
+        case 'multi_jump':
+          speedMultiplier = 1.32 * flavor.jumpBias;
+          impulseForward = 12;
+          impulseUp = 18.5 * flavor.jumpBias;
+          duration = 1.25;
+          cooldown = 1.4 * flavor.cooldownBias;
+          staminaCost = 8;
+          break;
+        case 'water_run':
+          speedMultiplier = 1.82 * flavor.speedBias;
+          impulseForward = 18;
+          duration = 6.5;
+          cooldown = 2.5 * flavor.cooldownBias;
+          staminaCost = 10;
+          break;
+        case 'spiral_flight':
+          speedMultiplier = 1.78 * flavor.flightBias;
+          impulseForward = 24;
+          impulseUp = 15.5 * flavor.flightBias;
+          duration = 3.8;
+          gravityOverride = 0;
+          spiralRadius = 4.8 + (aIdx % 3) * 0.9;
+          spiralRpm = 2.35 + (aIdx % 4) * 0.3;
+          cooldown = 3.2 * flavor.cooldownBias;
+          staminaCost = 16;
+          break;
+        case 'pursuit_lock':
+          speedMultiplier = 1.85 * flavor.speedBias;
+          range = 160;
+          duration = 7.5;
+          cooldown = 1.6;
+          staminaCost = 8;
+          break;
+        case 'aerial_chase':
+          speedMultiplier = 1.95 * flavor.flightBias;
+          impulseUp = 15.5 * flavor.jumpBias;
+          range = 160;
+          duration = 5.5;
+          gravityOverride = 0;
+          cooldown = 2.6 * flavor.cooldownBias;
+          staminaCost = 14;
+          break;
+        case 'shadow_step':
+          speedMultiplier = 1.68 * flavor.speedBias;
+          range = 36;
+          duration = 5.0;
+          cloneCount = 3 + (aIdx % 3);
+          afterimageInterval = 0.06;
+          cooldown = 3.0 * flavor.cooldownBias;
+          staminaCost = 15;
+          break;
+        case 'world_travel':
+          speedMultiplier = 2.65 * flavor.speedBias;
+          impulseForward = 52;
+          impulseUp = 18;
+          range = 260;
+          duration = 5.2;
+          gravityOverride = 0.06;
+          cooldown = 3.8 * flavor.cooldownBias;
+          staminaCost = 18;
+          break;
         case 'god_mode':
-          speedMultiplier = 2.1 * Math.max(flavor.speedBias, flavor.flightBias);
-          impulseForward = 20;
-          impulseUp = 12;
+          speedMultiplier = 2.35 * Math.max(flavor.speedBias, flavor.flightBias);
+          impulseForward = 28;
+          impulseUp = 16;
           duration = 8.5;
           gravityOverride = 0;
           aoeImpactRadius = 7.5;
           aoeDamageMult = 1.1;
           cloneCount = 4;
-          afterimageInterval = 0.06;
-          cooldown = 10.0 * flavor.cooldownBias;
-          staminaCost = 28;
+          afterimageInterval = 0.05;
+          cooldown = 8.0 * flavor.cooldownBias;
+          staminaCost = 24;
           break;
       }
 

@@ -6,6 +6,7 @@ import { SkillEffectType } from './SkillDatabase';
 import { TerrainSystem, WATER_LEVEL } from './terrain';
 import { ProceduralTextureSet } from './textures';
 import { AudioKind } from './types_bridge';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 
 export type InvasionMonsterKind =
@@ -262,26 +263,29 @@ export class MonsterInvasionManager {
     const limbs: THREE.Object3D[] = [];
     let wings: [THREE.Object3D, THREE.Object3D] | undefined;
 
-    // Distinct multi-part procedural silhouettes per monster archetype
+    // Distinct multi-part organic procedural silhouettes per monster archetype (Zero BoxGeometry!)
     if (spec.kind === 'shadow_beast') {
-      const torso = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.7, 0.55, 1.5)), primaryMat);
+      const torsoGeo = this.trackGeo(new THREE.CapsuleGeometry(0.36, 1.05, 6, 12));
+      torsoGeo.rotateX(Math.PI / 2);
+      const torso = new THREE.Mesh(torsoGeo, primaryMat);
       torso.position.y = 0.72;
-      const head = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.46, 0.42, 0.58)), accentMat);
+      const head = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.3, 10, 8)), accentMat);
+      head.scale.set(0.92, 0.88, 1.2);
       head.position.set(0, 0.92, 0.92);
-      const eyeL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.08, 0.05, 0.05)), coreMat);
+      const eyeL = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.055, 6, 5)), coreMat);
       eyeL.position.set(-0.14, 0.96, 1.21);
       const eyeR = eyeL.clone();
       eyeR.position.x = 0.14;
       bodyGroup.add(torso, head, eyeL, eyeR);
 
       for (let s = 0; s < 3; s++) {
-        const spine = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.11, 0.36, 4)), coreMat);
+        const spine = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.11, 0.36, 5)), coreMat);
         spine.position.set(0, 1.12, 0.4 - s * 0.45);
         spine.rotation.x = -0.35;
         bodyGroup.add(spine);
       }
 
-      const legGeo = this.trackGeo(new THREE.BoxGeometry(0.18, 0.58, 0.18));
+      const legGeo = this.trackGeo(new THREE.CapsuleGeometry(0.095, 0.42, 4, 8));
       legGeo.translate(0, -0.28, 0);
       for (const [lx, lz] of [[-0.26, 0.52], [0.26, 0.52], [-0.26, -0.52], [0.26, -0.52]]) {
         const leg = new THREE.Mesh(legGeo, primaryMat);
@@ -290,42 +294,77 @@ export class MonsterInvasionManager {
         limbs.push(leg);
       }
     } else if (spec.kind === 'dragon' || spec.kind === 'demon' || spec.kind === 'ancient_boss') {
-      const torso = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.05, 1.15, 0.72)), primaryMat);
+      const torsoGeo = this.trackGeo(
+        new THREE.LatheGeometry(
+          [
+            new THREE.Vector2(0.02, -0.62),
+            new THREE.Vector2(0.46, -0.45),
+            new THREE.Vector2(0.4, -0.1),
+            new THREE.Vector2(0.66, 0.32),
+            new THREE.Vector2(0.58, 0.55),
+            new THREE.Vector2(0.02, 0.65),
+          ],
+          12,
+        ),
+      );
+      torsoGeo.scale(1.05, 1.0, 0.72);
+      const torso = new THREE.Mesh(torsoGeo, primaryMat);
       torso.position.y = 1.55;
       torso.castShadow = spec.isBoss;
-      const core = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.28, 0)), coreMat);
-      core.position.set(0, 1.6, 0.38);
-      const head = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.58, 0.54, 0.68)), primaryMat);
-      head.position.set(0, 2.45, 0.12);
-      const hornGeo = this.trackGeo(new THREE.ConeGeometry(0.11, 0.68, 5));
+      const core = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.28, 1)), coreMat);
+      core.position.set(0, 1.6, 0.42);
+      const head = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.36, 10, 8)), primaryMat);
+      head.scale.set(0.92, 0.88, 1.18);
+      head.position.set(0, 2.45, 0.14);
+      const snout = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.18, 0.44, 7)), accentMat);
+      snout.rotation.x = Math.PI / 2;
+      snout.position.set(0, 2.38, 0.48);
+      const hornGeo = this.trackGeo(new THREE.ConeGeometry(0.11, 0.72, 6));
       const hornL = new THREE.Mesh(hornGeo, accentMat);
       hornL.position.set(-0.28, 2.85, 0);
       hornL.rotation.z = 0.42;
       const hornR = hornL.clone();
       hornR.position.x = 0.28;
       hornR.rotation.z = -0.42;
-      const visor = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.08, 0.06)), coreMat);
-      visor.position.set(0, 2.48, 0.46);
-      bodyGroup.add(torso, core, head, hornL, hornR, visor);
+      const eyeGeo = this.trackGeo(new THREE.SphereGeometry(0.065, 6, 5));
+      const eyeL = new THREE.Mesh(eyeGeo, coreMat);
+      eyeL.position.set(-0.14, 2.5, 0.42);
+      const eyeR = eyeL.clone();
+      eyeR.position.x = 0.14;
+      bodyGroup.add(torso, core, head, snout, hornL, hornR, eyeL, eyeR);
 
-      // Wings
-      const wingGeo = this.trackGeo(new THREE.BoxGeometry(1.35, 0.85, 0.08));
+      // Swept Sculpted Wing Pinions + Membrane Wedges
+      const wingShape = new THREE.Shape();
+      wingShape.moveTo(0, 0);
+      wingShape.quadraticCurveTo(0.85, 0.55, 1.45, 0.42);
+      wingShape.lineTo(1.3, -0.32);
+      wingShape.quadraticCurveTo(0.7, -0.15, 0, -0.35);
+      wingShape.closePath();
+      const wingGeo = this.trackGeo(new THREE.ShapeGeometry(wingShape, 6));
+      const wingMat = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: spec.accentHex,
+          emissive: spec.glowHex,
+          emissiveIntensity: 0.35,
+          side: THREE.DoubleSide,
+          roughness: 0.5,
+        }),
+      );
       const wL = new THREE.Group();
-      wL.position.set(-0.4, 1.85, -0.4);
-      const wLm = new THREE.Mesh(wingGeo, accentMat);
-      wLm.position.set(-0.68, 0.25, -0.15);
+      wL.position.set(-0.4, 1.85, -0.35);
+      const wLm = new THREE.Mesh(wingGeo, wingMat);
+      wLm.scale.x = -1;
       wLm.rotation.y = 0.35;
       wL.add(wLm);
       const wR = new THREE.Group();
-      wR.position.set(0.4, 1.85, -0.4);
-      const wRm = new THREE.Mesh(wingGeo, accentMat);
-      wRm.position.set(0.68, 0.25, -0.15);
+      wR.position.set(0.4, 1.85, -0.35);
+      const wRm = new THREE.Mesh(wingGeo, wingMat);
       wRm.rotation.y = -0.35;
       wR.add(wRm);
       bodyGroup.add(wL, wR);
       wings = [wL, wR];
 
-      const limbGeo = this.trackGeo(new THREE.BoxGeometry(0.32, 0.95, 0.32));
+      const limbGeo = this.trackGeo(new THREE.CapsuleGeometry(0.16, 0.68, 4, 8));
       limbGeo.translate(0, -0.45, 0);
       const legL = new THREE.Mesh(limbGeo, primaryMat);
       legL.position.set(-0.34, 0.98, 0);
@@ -336,31 +375,37 @@ export class MonsterInvasionManager {
       const armR = new THREE.Mesh(limbGeo, accentMat);
       armR.position.set(0.75, 1.95, 0);
       if (spec.kind === 'ancient_boss') {
-        const blade = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.16, 1.8, 0.06)), coreMat);
-        blade.position.set(0, -0.85, 0.75);
+        const blade = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(0.16, 1.85, 5)), coreMat);
+        blade.position.set(0, -0.85, 0.78);
         blade.rotation.x = Math.PI / 2;
         armR.add(blade);
       }
       bodyGroup.add(legL, legR, armL, armR);
       limbs.push(legL, legR, armL, armR);
     } else {
-      // Humanoid / Elemental / Golem / Goblin / Skeleton / Dark Knight
+      // Humanoid / Elemental / Golem / Goblin / Skeleton / Dark Knight (Sculpted Capsules & Dodecahedrons)
       const torsoGeo =
         spec.kind === 'stone_golem'
           ? this.trackGeo(new THREE.DodecahedronGeometry(0.68, 0))
-          : this.trackGeo(new THREE.BoxGeometry(0.72, 0.88, 0.44));
+          : this.trackGeo(new THREE.CylinderGeometry(0.42, 0.28, 0.9, 10));
       const torso = new THREE.Mesh(torsoGeo, primaryMat);
+      torso.scale.set(1.0, 1.0, 0.68);
       torso.position.y = 1.32;
 
-      const head = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.42, 0.42, 0.42)), spec.kind === 'skeleton' ? primaryMat : accentMat);
+      const head = new THREE.Mesh(
+        this.trackGeo(new THREE.SphereGeometry(0.24, 9, 8)),
+        spec.kind === 'skeleton' ? primaryMat : accentMat,
+      );
+      head.scale.set(0.95, 1.08, 0.98);
       head.position.set(0, 2.04, 0);
 
-      const eye = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.3, 0.08, 0.06)), coreMat);
-      eye.position.set(0, 2.06, 0.22);
+      const eye = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 0.32, 6)), coreMat);
+      eye.rotation.z = Math.PI / 2;
+      eye.position.set(0, 2.06, 0.2);
       bodyGroup.add(torso, head, eye);
 
       if (spec.kind === 'goblin') {
-        const earGeo = this.trackGeo(new THREE.ConeGeometry(0.08, 0.34, 4));
+        const earGeo = this.trackGeo(new THREE.ConeGeometry(0.08, 0.34, 5));
         const eL = new THREE.Mesh(earGeo, primaryMat);
         eL.position.set(-0.3, 2.1, 0);
         eL.rotation.z = 1.1;
@@ -380,9 +425,9 @@ export class MonsterInvasionManager {
         bodyGroup.add(crystal, shardL, shardR);
       }
 
-      const legGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.82, 0.26));
+      const legGeo = this.trackGeo(new THREE.CapsuleGeometry(0.12, 0.56, 4, 8));
       legGeo.translate(0, -0.41, 0);
-      const armGeo = this.trackGeo(new THREE.BoxGeometry(0.22, 0.8, 0.22));
+      const armGeo = this.trackGeo(new THREE.CapsuleGeometry(0.11, 0.54, 4, 8));
       armGeo.translate(0, -0.38, 0);
 
       const legL = new THREE.Mesh(legGeo, accentMat);
@@ -394,10 +439,9 @@ export class MonsterInvasionManager {
       const armR = new THREE.Mesh(armGeo, primaryMat);
       armR.position.set(0.52, 1.68, 0);
 
-      // Weapon for armed monsters
       if (spec.kind === 'goblin' || spec.kind === 'skeleton' || spec.kind === 'dark_knight') {
         const wpn = new THREE.Mesh(
-          this.trackGeo(new THREE.BoxGeometry(0.12, 1.05, 0.08)),
+          this.trackGeo(new THREE.ConeGeometry(0.085, 1.12, 4)),
           spec.kind === 'dark_knight' ? coreMat : accentMat,
         );
         wpn.position.set(0, -0.65, 0.45);
@@ -463,18 +507,28 @@ export class MonsterInvasionManager {
     m.hp = Math.max(0, m.hp - dmg);
     m.hitFlash = 0.16;
 
-    const resist = m.isBoss ? 0.25 : m.kind === 'stone_golem' ? 0.45 : 1.0;
-    m.vel.x += knockDir.x * knockForce * resist;
-    m.vel.z += knockDir.z * knockForce * resist;
+    const resist =
+      (m.isBoss ? 0.58 : m.kind === 'stone_golem' ? 0.72 : 1.25) *
+      ENGINE_TUNING_100.monsterKnockbackMultiplier;
+    const effectiveForce = Math.max(knockForce, isCrit ? 7.5 : 4.2);
+    m.vel.x += knockDir.x * effectiveForce * resist;
+    m.vel.z += knockDir.z * effectiveForce * resist;
+    m.bodyGroup.rotation.x = THREE.MathUtils.clamp(m.bodyGroup.rotation.x - (isCrit ? 0.34 : 0.18), -0.55, 0.55);
+    m.bodyGroup.rotation.z = THREE.MathUtils.clamp(m.bodyGroup.rotation.z + (Math.random() - 0.5) * 0.35, -0.45, 0.45);
 
     if (effect === 'stun') m.stunTimer = Math.max(m.stunTimer, m.isBoss ? 0.9 : 1.9);
     if (effect === 'timeFreeze') m.stunTimer = Math.max(m.stunTimer, m.isBoss ? 1.4 : 2.8);
     if (effect === 'slow') m.slowTimer = Math.max(m.slowTimer, 3.6);
-    if ((effect === 'airborne' || effect === 'reverseGravity') && m.state !== 'falling') {
-      m.velY = Math.max(m.velY, (effect === 'reverseGravity' ? 14.5 : 8.5) * resist);
+    if (
+      (effect === 'airborne' || effect === 'reverseGravity' || isCrit || knockForce >= 6.5) &&
+      m.state !== 'falling'
+    ) {
+      const launchBase = effect === 'reverseGravity' ? 14.5 : effect === 'airborne' ? 9.8 : isCrit ? 7.2 : 5.0;
+      m.velY = Math.max(m.velY, launchBase * Math.min(1.0, resist));
     }
 
     this.vfx.spawnBurst(m.pos.x, m.pos.y + 1.2, m.pos.z, isCrit ? 0xfacc15 : 0xff6b2b, isCrit ? 14 : 8, 6, 0.9);
+    this.vfx.spawnDebrisDust(m.pos.x, m.pos.y, m.pos.z, m.isBoss ? 3.2 : 1.8, m.isBoss ? 8 : 4);
 
     let killed = false;
     if (m.hp <= 0) {
@@ -597,13 +651,18 @@ export class MonsterInvasionManager {
         m.pos.z = (m.pos.z / rad) * arenaRadius;
       }
 
-      // Airborne / Ground physics
+      // Airborne / Ground physics with recoil damping
+      m.bodyGroup.rotation.x = THREE.MathUtils.damp(m.bodyGroup.rotation.x, 0, 10, dt);
       if (m.pos.y > groundY || m.velY > 0) {
         m.velY -= 26 * dt;
         m.pos.y += m.velY * dt;
         if (m.pos.y <= groundY) {
+          const impactVy = m.velY;
           m.pos.y = groundY;
           m.velY = 0;
+          if (impactVy < -3.5) {
+            this.vfx.spawnDebrisDust(m.pos.x, groundY, m.pos.z, m.isBoss ? 3.5 : 2.0, m.isBoss ? 8 : 5);
+          }
         }
       } else {
         m.pos.y = groundY;

@@ -2,8 +2,15 @@ import * as THREE from 'three';
 import { CameraAnglePreset, FloatingDamage } from '../types/game';
 import { SkillAudioStage } from './audio';
 import { TargetImpactMaterial, WeaponAudioEvent } from './AudioTypes';
-import { CharacterDefinition } from './CharacterDatabase';
+import { CharacterDefinition, getEffectiveCharacterStats } from './CharacterDatabase';
 import { CombatAnimLayer, HeroAnimState, HeroRig } from './characterRig';
+import {
+  computeFootPlacementIK,
+  createRagdollState,
+  RagdollPhysicsState,
+  stepRagdollSolver,
+} from './CombatPhysics';
+import { EvolutionTier } from './EvolutionDatabase';
 import {
   COMBAT_MOVE_BY_ID,
   CombatAnimStyle,
@@ -20,6 +27,7 @@ import { SkillConfig, SkillEffectType, getCharacterSkills } from './SkillDatabas
 import { SkillVFXManager } from './SkillVFXManager';
 import { TerrainSystem } from './terrain';
 import { AudioKind } from './types_bridge';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 
 export type AIStateName =
@@ -72,6 +80,8 @@ export interface FighterRuntime {
   defense: number;
   moveSpeed: number;
   critChance: number;
+  evolutionTier: EvolutionTier;
+  skillPowerMult: number;
 
   skills: SkillConfig[];
   cooldowns: Float32Array;
@@ -93,6 +103,8 @@ export interface FighterRuntime {
   aiState: AIStateName;
   aiTimer: number;
   aiDecisionTimer: number;
+  aiPhase: 'CLASH' | 'BREAKAWAY' | 'PURSUIT';
+  aiPhaseTimer: number;
   activeSkillName: string;
   pendingSkill: SkillConfig | null;
   pendingTargetPos: THREE.Vector3;
@@ -135,6 +147,9 @@ export interface FighterRuntime {
   dodgeCounterTimer: number;
   queuedAttack: boolean;
   lastMoveHadInput: boolean;
+
+  // REALISTIC COMBAT PHYSICS & ACTIVE RAGDOLL
+  ragdoll: RagdollPhysicsState;
 }
 
 export interface SpiritSummon {
@@ -198,11 +213,15 @@ export class CombatSystem {
     rig: HeroRig,
     spawnX: number,
     spawnZ: number,
+    evolutionTier?: EvolutionTier,
   ): FighterRuntime {
     const y = this.terrain.getHeightAt(spawnX, spawnZ);
     const skills = getCharacterSkills(charDef.id);
+    const evoTier: EvolutionTier = evolutionTier ?? charDef.defaultEvolutionTier;
+    const effStats = getEffectiveCharacterStats(charDef, evoTier);
     rig.root.position.set(spawnX, y, spawnZ);
     rig.setTeamRingColor(isPlayer ? 0x38bdf8 : team === 'teamA' ? 0x22d3ee : 0xf43f5e);
+    rig.setEvolutionTier(evoTier);
 
     return {
       id,
@@ -218,14 +237,16 @@ export class CombatSystem {
       grounded: true,
       radius: 0.65 * charDef.scale,
 
-      hp: charDef.maxHp,
-      maxHp: charDef.maxHp,
-      mp: charDef.maxMp,
-      maxMp: charDef.maxMp,
-      attackPower: charDef.attackPower,
-      defense: charDef.defense,
-      moveSpeed: charDef.moveSpeed,
-      critChance: charDef.critChance,
+      hp: effStats.maxHp,
+      maxHp: effStats.maxHp,
+      mp: effStats.maxMp,
+      maxMp: effStats.maxMp,
+      attackPower: effStats.attackPower,
+      defense: effStats.defense,
+      moveSpeed: effStats.moveSpeed,
+      critChance: effStats.critChance,
+      evolutionTier: evoTier,
+      skillPowerMult: effStats.skillPowerMult,
 
       skills,
       cooldowns: new Float32Array(skills.length),
@@ -245,6 +266,10 @@ export class CombatSystem {
       aiState: 'SEARCH_TARGET',
       aiTimer: 0,
       aiDecisionTimer: Math.random() * 0.2,
+      aiPhase: 'CLASH',
+      aiPhaseTimer:
+        ENGINE_TUNING_100.breakawayMinIntervalSec +
+        Math.random() * (ENGINE_TUNING_100.breakawayMaxIntervalSec - ENGINE_TUNING_100.breakawayMinIntervalSec),
       activeSkillName: skills[0].name,
       pendingSkill: null,
       pendingTargetPos: new THREE.Vector3(),
@@ -286,6 +311,7 @@ export class CombatSystem {
       dodgeCounterTimer: 0,
       queuedAttack: false,
       lastMoveHadInput: false,
+      ragdoll: createRagdollState(),
     };
   }
 
@@ -368,6 +394,10 @@ export class CombatSystem {
     f.combatMoveHitFired = false;
     f.combatMoveComboStep = comboStep;
     f.queuedAttack = false;
+    f.hitStunTimer = 0;
+    f.ragdoll.wasLaunched = false;
+    f.ragdoll.knockdownTimer = 0;
+    f.ragdoll.getUpTimer = 0;
     f.combatMoveCooldowns[moveId] = move.cooldown;
     f.activeSkillName = `${move.nameVi} (${wp.labelVi})`;
     if (moveId === 'counter_attack') {
@@ -667,17 +697,22 @@ export class CombatSystem {
       this.callbacks.onWeaponAudio?.(caster, 'light_attack', caster.pos, { comboStep: 1 });
     } else if (anim === 'flyDive' || skill.effect === 'airborne') {
       caster.animState = 'fly';
-      caster.velY = 18.5;
+      caster.movement.vy = Math.max(caster.movement.vy, 18.5);
+      caster.movement.grounded = false;
+      caster.movement.wasAirborne = true;
+      caster.velY = caster.movement.vy;
       caster.grounded = false;
       caster.flyTimer = 0.42;
       caster.divePending = true;
+      caster.ragdoll.wasLaunched = false;
       this.callbacks.onPlaySfx('fly', caster.pos);
       this.vfx.spawnBurst(caster.pos.x, caster.pos.y + 0.3, caster.pos.z, skill.colorHex, 14, 7.5, 1.0);
     } else if (anim === 'slide') {
       caster.animState = 'slide';
       caster.slideTimer = 0.42;
-      caster.vel.x += Math.sin(caster.yaw) * 16;
-      caster.vel.z += Math.cos(caster.yaw) * 16;
+      caster.movement.slideTimer = Math.max(caster.movement.slideTimer, 0.42);
+      caster.movement.vx += Math.sin(caster.yaw) * 18;
+      caster.movement.vz += Math.cos(caster.yaw) * 18;
       this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
       this.callbacks.onPlaySfx('slide', caster.pos);
     } else if (anim === 'kick') {
@@ -688,30 +723,51 @@ export class CombatSystem {
       this.callbacks.onWeaponAudio?.(caster, 'fast_swing', caster.pos, { comboStep: 3 });
     } else if (anim === 'transform' || skill.effect === 'transform') {
       caster.animState = 'transform';
+      caster.movement.vy = Math.max(caster.movement.vy, 7.6);
+      caster.movement.grounded = false;
+      this.skillVfx?.spawnOrbitalArcs(caster.pos.x, caster.pos.y, caster.pos.z, skill.colorHex, 0x67e8f9, 2.8, 0.95, 7.2);
       this.callbacks.onPlaySfx('charge', caster.pos);
     } else if (anim === 'teleport' || skill.effect === 'teleport') {
       caster.animState = 'cast';
+      this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
       this.callbacks.onPlaySfx('teleport', caster.pos);
     } else if (anim === 'pillar') {
       caster.animState = 'cast';
+      caster.movement.vy = Math.max(caster.movement.vy, 6.2);
+      this.skillVfx?.spawnOrbitalArcs(caster.pos.x, caster.pos.y, caster.pos.z, skill.colorHex, 0xffffff, 2.5, 0.85, 6.5);
       this.callbacks.onWeaponAudio?.(caster, 'weapon_charge', caster.pos);
     } else if (anim === 'vortex') {
-      caster.animState = 'cast';
+      caster.animState = 'skill';
+      caster.movement.vy = Math.max(caster.movement.vy, 8.2);
+      caster.movement.grounded = false;
+      this.skillVfx?.spawnOrbitalArcs(caster.pos.x, caster.pos.y, caster.pos.z, skill.colorHex, 0x38bdf8, 3.2, 1.0, 8.5);
+      this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
       this.callbacks.onPlaySfx('storm', caster.pos);
     } else if (anim === 'counter' || skill.category === 'defense') {
       caster.animState = 'block';
       this.callbacks.onWeaponAudio?.(caster, 'shield_block', caster.pos);
     } else if (anim === 'ranged' || skill.category === 'ranged') {
       caster.animState = 'ranged';
+      this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
       this.callbacks.onWeaponAudio?.(caster, 'weapon_release', caster.pos);
     } else if (skill.category === 'ultimate' || skill.category === 'summon' || skill.vfxType === 'meteor') {
       caster.animState = 'cast';
+      caster.movement.vy = Math.max(caster.movement.vy, 8.8);
+      caster.movement.grounded = false;
+      this.skillVfx?.spawnOrbitalArcs(caster.pos.x, caster.pos.y, caster.pos.z, skill.colorHex, 0xfacc15, 3.4, 1.05, 8.2);
+      this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
       this.callbacks.onWeaponAudio?.(caster, 'weapon_charge', caster.pos);
     } else if (anim === 'slash') {
       caster.animState = 'attack3';
+      caster.movement.vy = Math.max(caster.movement.vy, 6.4);
+      this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
       this.callbacks.onWeaponAudio?.(caster, 'powerful_swing', caster.pos, { comboStep: 3 });
     } else {
       caster.animState = skill.slot % 2 === 0 ? 'skill' : 'attack3';
+      if (skill.slot > 1) {
+        caster.movement.vy = Math.max(caster.movement.vy, 5.8);
+        this.vfx.spawnAfterimage(caster.pos.x, caster.pos.y, caster.pos.z, caster.yaw, skill.colorHex);
+      }
       this.callbacks.onWeaponAudio?.(caster, 'light_attack', caster.pos, { comboStep: 2 });
     }
     caster.animTimer = 0;
@@ -948,6 +1004,7 @@ export class CombatSystem {
     } else if (skill.animType === 'vortex' || skill.vfxType === 'tornado' || skill.vfxType === 'galaxy') {
       this.vfx.spawnVortex(cx, cy, cz, color, Math.max(3.6, skill.hitboxRadius * 0.65), skill.slot === 60 ? 16 : 11, 1.4);
       this.vfx.spawnMagicCircle(cx, cy, cz, color, skill.hitboxRadius, 1.25);
+      this.skillVfx?.spawnOrbitalArcs(cx, cy, cz, color, 0x67e8f9, Math.max(3.0, skill.hitboxRadius * 0.72), 1.05, 8.8);
       this.vfx.spawnGroundCrack(cx, cy, cz, skill.hitboxRadius * 0.75, false);
       if (skill.slot === 60) {
         this.vfx.spawnEnergyDome(cx, cy, cz, 0xa855f7, skill.hitboxRadius * 1.15, 0.85);
@@ -966,26 +1023,29 @@ export class CombatSystem {
         caster.pos.y,
         caster.pos.z,
         caster.yaw,
-        (Math.random() - 0.5) * 0.45,
+        0.55,
         color,
         1.5,
         skill.slot >= 20 ? 5.8 : 4.2,
-        18,
+        20,
         0.44,
       );
-      if (skill.slot >= 12) {
+      if (skill.slot >= 8) {
         this.vfx.spawnSlashArc(
           caster.pos.x,
           caster.pos.y + 0.35,
           caster.pos.z,
           caster.yaw,
-          0.65,
-          0xffffff,
-          1.2,
-          4.0,
-          20,
-          0.36,
+          -0.55,
+          color,
+          1.25,
+          4.4,
+          22,
+          0.38,
         );
+      }
+      if (skill.slot >= 14) {
+        this.skillVfx?.spawnOrbitalArcs(caster.pos.x, caster.pos.y, caster.pos.z, color, 0x38bdf8, 2.8, 0.75, 9.2);
       }
       if (skill.slot === 59) {
         for (let sw = 0; sw < 6; sw++) {
@@ -1054,6 +1114,7 @@ export class CombatSystem {
         const dmg = Math.round(
           caster.attackPower *
             skill.damageMultiplier *
+            caster.skillPowerMult *
             dmgScale *
             armorFactor *
             berserkMult *
@@ -1349,6 +1410,32 @@ export class CombatSystem {
       }
     }
 
+    // Enforce Boss-only physical hit impact: Heroes remain completely immune to hit knockback/stun displacement
+    if (ENGINE_TUNING_100.heroesImmuneToHitPhysics) {
+      f.vel.set(0, 0, 0);
+      f.hitStunTimer = 0;
+      f.stunTimer = 0;
+      f.slowTimer = 0;
+      f.ragdoll.wasLaunched = false;
+      f.ragdoll.knockdownTimer = 0;
+      f.ragdoll.getUpTimer = 0;
+      f.ragdoll.impulsePitch = 0;
+      f.ragdoll.impulseRoll = 0;
+      f.ragdoll.impulseYaw = 0;
+    }
+
+    // Rhythmic ethereal ghost afterimages while spinning/casting skills or flying in spirals
+    if (f.afterimageTimer > 0) f.afterimageTimer -= dt;
+    if (
+      !f.dead &&
+      f.afterimageTimer <= 0 &&
+      ((f.pendingSkill && f.pendingSkill.slot > 1) || f.movement.spiralTimer > 0 || f.combatMove)
+    ) {
+      f.afterimageTimer = 0.085;
+      const ghostCol = f.pendingSkill?.colorHex || f.combatMove?.colorHex || f.movement.profile.accentColorHex;
+      this.vfx.spawnAfterimage(f.pos.x, f.pos.y, f.pos.z, f.yaw, ghostCol);
+    }
+
     // Unified Movement Physics Solver (Acceleration, Momentum, Friction, Air Drag, Slope, Water Run, Wall Run, Grapple, Flight)
     this._yawRef.yaw = f.yaw;
     const solver = this.movementEngine;
@@ -1394,45 +1481,146 @@ export class CombatSystem {
         f.dead ||
         f.stunTimer > 0 ||
         f.animState === 'dodge' ||
+        f.animState === 'roll' ||
         f.animState === 'block' ||
+        f.animState === 'parry' ||
         f.animState === 'death' ||
         f.animState === 'stun';
       if (!lockFullBodyAnim) {
+        if (
+          mRes.animState !== f.animState &&
+          (mRes.animState === 'double_jump' ||
+            mRes.animState === 'triple_jump' ||
+            mRes.animState === 'jump' ||
+            mRes.animState === 'takeoff')
+        ) {
+          f.animTimer = 0;
+        }
         f.animState = mRes.animState;
       }
       effectiveSpeedNorm = Math.max(moveSpeedNorm, mRes.moveNorm);
     }
 
-    // Build Upper-Body Weapon Combat Layer for HeroRig
+    // Intentional acrobatic states or Hero physics immunity override passive ragdoll launch/knockdown
+    const isAcrobaticActive =
+      ENGINE_TUNING_100.heroesImmuneToHitPhysics ||
+      Boolean(
+        f.combatMove ||
+          f.pendingSkill ||
+          f.movement.isFlying ||
+          f.movement.spiralTimer > 0 ||
+          f.movement.aerialSpinTimer > 0 ||
+          f.movement.meteorPhase !== 'none' ||
+          f.movement.grappleActive ||
+          f.flyTimer > 0 ||
+          f.divePending ||
+          f.movement.jumpCount > 0 ||
+          f.invulnTimer > 0,
+      );
+    if (isAcrobaticActive) {
+      f.ragdoll.wasLaunched = false;
+    }
+
+    // Active Ragdoll Spring-Damper, Wall Bounce, Ground Slam & Recovery Solver
+    const groundY = this.terrain.getHeightAt(f.pos.x, f.pos.z);
+    const ragRes = stepRagdollSolver(
+      f.ragdoll,
+      f.pos,
+      f.vel,
+      f.movement.vy,
+      f.grounded,
+      f.radius,
+      dt,
+      groundY,
+      obstacles,
+      arenaRadius,
+      (wallEv) => {
+        this.vfx.spawnBurst(wallEv.x, wallEv.y, wallEv.z, 0xfbbf24, 9, 6.5, 0.72);
+        this.vfx.spawnDebrisDust(wallEv.x, groundY, wallEv.z, 2.2, 6);
+        this.callbacks.onPlaySfx('hit', f.pos);
+        if (f.isPlayer) this.callbacks.onShake(0.24, 0.2);
+      },
+      (slamEv) => {
+        this.vfx.spawnGroundCrack(slamEv.x, slamEv.y, slamEv.z, 3.6, false);
+        this.vfx.spawnDebrisDust(slamEv.x, slamEv.y, slamEv.z, 3.2, 8);
+        this.vfx.spawnShockwave(slamEv.x, slamEv.y, slamEv.z, 0x94a3b8, 0.4, 3.8, 0.36);
+        this.callbacks.onPlaySfx('pillar', f.pos);
+        if (f.isPlayer) this.callbacks.onShake(0.26, 0.22);
+      },
+      isAcrobaticActive,
+    );
+    f.movement.vy = ragRes.newVelY;
+    f.velY = ragRes.newVelY;
+    f.grounded = ragRes.newGrounded;
+    f.movement.grounded = ragRes.newGrounded;
+
+    // Layer Hit Reaction / Knockdown / Get-Up / Airborne onto Fighter animState without suppressing active acrobatics
+    if (!f.dead && !ENGINE_TUNING_100.heroesImmuneToHitPhysics) {
+      if (ragRes.activeAnimOverride && !isAcrobaticActive) {
+        if (ragRes.activeAnimOverride !== f.animState && ragRes.activeAnimOverride === 'get_up') {
+          f.animTimer = 0;
+        }
+        f.animState = ragRes.activeAnimOverride;
+      } else if (f.hitStunTimer > 0 && f.stunTimer <= 0 && !isAcrobaticActive && f.grounded) {
+        f.animState =
+          f.ragdoll.lastSeverity === 'heavy'
+            ? 'knockback'
+            : f.ragdoll.lastSeverity === 'medium'
+              ? 'stagger'
+              : 'hit_reaction';
+      } else if (f.counterTimer > 0 && f.animState === 'block') {
+        f.animState = 'parry';
+      }
+    } else if (!f.dead && f.counterTimer > 0 && f.animState === 'block') {
+      f.animState = 'parry';
+    }
+
+    // Foot Placement IK on Slopes
+    const footIk = computeFootPlacementIK(
+      f.pos,
+      f.yaw,
+      f.movement.speedHoriz,
+      f.grounded && !f.movement.isFlying && !f.combatMove?.isAerial,
+      this.terrain,
+    );
+
+    // Build Upper-Body Weapon Combat Layer for HeroRig (never suppressed by minor chip hits!)
     let combatLayer: CombatAnimLayer | undefined;
-    if (f.combatMove && f.combatMoveAnim !== 'none') {
-      combatLayer = {
-        style: f.combatMoveAnim,
-        weaponStyle: f.charDef.weapon,
-        progress: Math.min(1, f.combatMoveTimer / Math.max(0.08, f.combatMoveDuration)),
-        comboStep: f.combatMoveComboStep,
-        isAirborne: !f.grounded,
-        isMoving: f.lastMoveHadInput || f.movement.speedHoriz > 1.0,
-      };
-    } else if (f.pendingSkill) {
-      const wp = getWeaponCombatProfile(f.charDef.weapon);
-      const skAnim = f.pendingSkill.animType || 'auto';
-      let style: CombatAnimStyle = wp.runningAnim;
-      if (skAnim === 'kick') style = 'flying_kick';
-      else if (skAnim === 'flurry') style = 'dual_slash';
-      else if (skAnim === 'ranged') style = 'staff_cast';
-      else if (skAnim === 'vortex') style = wp.spinAnim;
-      else if (skAnim === 'flyDive') style = wp.diveAnim;
-      else if (skAnim === 'slash') style = wp.groundMoves[0];
-      else if (f.pendingSkill.category === 'ultimate') style = wp.spinAnim;
-      combatLayer = {
-        style,
-        weaponStyle: f.charDef.weapon,
-        progress: Math.min(1, f.castTimer / Math.max(0.18, f.pendingSkill.castTime + 0.2)),
-        comboStep: 1,
-        isAirborne: !f.grounded,
-        isMoving: f.lastMoveHadInput || f.movement.speedHoriz > 1.0,
-      };
+    const hardDowned =
+      f.dead ||
+      f.stunTimer > 0 ||
+      ragRes.activeAnimOverride === 'knockdown' ||
+      ragRes.activeAnimOverride === 'get_up';
+    if (!hardDowned) {
+      if (f.combatMove && f.combatMoveAnim !== 'none') {
+        combatLayer = {
+          style: f.combatMoveAnim,
+          weaponStyle: f.charDef.weapon,
+          progress: Math.min(1, f.combatMoveTimer / Math.max(0.08, f.combatMoveDuration)),
+          comboStep: f.combatMoveComboStep,
+          isAirborne: !f.grounded,
+          isMoving: f.lastMoveHadInput || f.movement.speedHoriz > 1.0,
+        };
+      } else if (f.pendingSkill) {
+        const wp = getWeaponCombatProfile(f.charDef.weapon);
+        const skAnim = f.pendingSkill.animType || 'auto';
+        let style: CombatAnimStyle = wp.runningAnim;
+        if (skAnim === 'kick') style = 'flying_kick';
+        else if (skAnim === 'flurry') style = 'dual_slash';
+        else if (skAnim === 'ranged') style = 'staff_cast';
+        else if (skAnim === 'vortex') style = wp.spinAnim;
+        else if (skAnim === 'flyDive') style = wp.diveAnim;
+        else if (skAnim === 'slash') style = wp.groundMoves[0];
+        else if (f.pendingSkill.category === 'ultimate') style = wp.spinAnim;
+        combatLayer = {
+          style,
+          weaponStyle: f.charDef.weapon,
+          progress: Math.min(1, f.castTimer / Math.max(0.18, f.pendingSkill.castTime + 0.2)),
+          comboStep: 1,
+          isAirborne: !f.grounded,
+          isMoving: f.lastMoveHadInput || f.movement.speedHoriz > 1.0,
+        };
+      }
     }
 
     f.rig.root.position.copy(f.pos);
@@ -1446,7 +1634,25 @@ export class CombatSystem {
       f.movement.turnLean,
       f.movement.slopePitch,
       combatLayer,
+      ragRes.pose,
+      footIk,
     );
+  }
+
+  public setFighterEvolutionTier(f: FighterRuntime, tier: EvolutionTier) {
+    const eff = getEffectiveCharacterStats(f.charDef, tier);
+    const hpRatio = f.maxHp > 0 ? f.hp / f.maxHp : 1;
+    f.evolutionTier = tier;
+    f.maxHp = eff.maxHp;
+    f.hp = Math.min(eff.maxHp, Math.max(1, Math.round(eff.maxHp * hpRatio)));
+    f.maxMp = eff.maxMp;
+    f.mp = Math.min(eff.maxMp, f.mp);
+    f.attackPower = eff.attackPower;
+    f.defense = eff.defense;
+    f.moveSpeed = eff.moveSpeed;
+    f.critChance = eff.critChance;
+    f.skillPowerMult = eff.skillPowerMult;
+    f.rig.setEvolutionTier(tier);
   }
 
   public dispose() {

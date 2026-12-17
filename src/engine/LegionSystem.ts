@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { SpatialEntry, SpatialHashGrid } from './SpatialHashGrid';
 import { TerrainSystem, WARZONE_ANCHORS } from './terrain';
 import { VfxSystem } from './vfx';
 
 interface SoldierUnit {
+  id: string;
   team: 'teamA' | 'teamB';
   warzoneIdx: number;
   x: number;
@@ -23,6 +25,8 @@ export class LegionSystem {
   public readonly group = new THREE.Group();
   public readonly units: SoldierUnit[] = [];
   private frameParity = 0;
+  private readonly grid = new SpatialHashGrid<SoldierUnit>(14);
+  private readonly _neighbors: SpatialEntry<SoldierUnit>[] = [];
 
   private bodyInst: THREE.InstancedMesh;
   private headInst: THREE.InstancedMesh;
@@ -40,13 +44,15 @@ export class LegionSystem {
   ) {
     this.group.name = 'ContinentalLegionArmies';
 
-    const bodyGeo = new THREE.BoxGeometry(0.42, 0.92, 0.3);
+    // Sculpted organic soldier geometries (zero BoxGeometry)
+    const bodyGeo = new THREE.CapsuleGeometry(0.22, 0.56, 4, 8);
     bodyGeo.translate(0, 0.65, 0);
-    const headGeo = new THREE.BoxGeometry(0.26, 0.28, 0.26);
+    const headGeo = new THREE.SphereGeometry(0.16, 8, 6);
     headGeo.translate(0, 1.32, 0);
-    const bladeGeo = new THREE.BoxGeometry(0.08, 0.98, 0.04);
+    const bladeGeo = new THREE.ConeGeometry(0.06, 0.98, 4);
     bladeGeo.translate(0.28, 1.05, 0.35);
-    const shieldGeo = new THREE.BoxGeometry(0.1, 0.56, 0.44);
+    const shieldGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.08, 8);
+    shieldGeo.rotateZ(Math.PI / 2);
     shieldGeo.translate(-0.28, 0.82, 0.16);
 
     this.geos.push(bodyGeo, headGeo, bladeGeo, shieldGeo);
@@ -104,6 +110,7 @@ export class LegionSystem {
       const y = this.terrain.getHeightAt(x, z);
 
       this.units.push({
+        id: `legion-${i}`,
         team,
         warzoneIdx,
         x,
@@ -135,6 +142,16 @@ export class LegionSystem {
 
   public update(dt: number, elapsed: number, onClash?: (x: number, y: number, z: number) => void) {
     this.frameParity = (this.frameParity + 1) & 1;
+
+    // Populate O(1) Spatial Hash Grid
+    this.grid.clear();
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (u.hp > 0) {
+        this.grid.insert(u.id, u.x, u.z, 0.7, u);
+      }
+    }
+
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
       if (u.hp <= 0) {
@@ -160,12 +177,12 @@ export class LegionSystem {
       if (u.attackCd > 0) u.attackCd -= dt;
       if (u.swingTimer > 0) u.swingTimer = Math.max(0, u.swingTimer - dt);
 
-      // Find nearest opposing legion soldier in same warzone
+      // O(1) Spatial Hash Neighbor Lookup within 45m
+      const candidates = this.grid.queryRadius(u.x, u.z, 45, this._neighbors);
       let best: SoldierUnit | null = null;
       let bestDistSq = 45 * 45;
-      for (let j = 0; j < this.units.length; j++) {
-        if (i === j) continue;
-        const o = this.units[j];
+      for (let j = 0; j < candidates.length; j++) {
+        const o = candidates[j].item;
         if (o.team === u.team || o.hp <= 0) continue;
         const dx = o.x - u.x;
         const dz = o.z - u.z;
@@ -211,7 +228,6 @@ export class LegionSystem {
           }
         }
       } else {
-        // March toward center of assigned warzone
         const anchor = WARZONE_ANCHORS[u.warzoneIdx];
         const dx = anchor.x - u.x;
         const dz = anchor.z - u.z;
@@ -237,7 +253,6 @@ export class LegionSystem {
       this.headInst.setMatrixAt(i, this.dummy.matrix);
       this.shieldInst.setMatrixAt(i, this.dummy.matrix);
 
-      // Swing blade mesh during attack
       if (u.swingTimer > 0) {
         this.dummy.rotation.set(Math.sin((u.swingTimer / 0.25) * Math.PI) * 0.9, u.yaw, 0);
         this.dummy.updateMatrix();

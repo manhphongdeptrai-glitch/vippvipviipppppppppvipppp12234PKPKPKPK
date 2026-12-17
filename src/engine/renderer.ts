@@ -5,6 +5,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { GraphicsQuality, TimeOfDay, WeatherMode } from '../types/game';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 
 export function detectSoftwareWebGL(): boolean {
   try {
@@ -525,9 +526,9 @@ export function createRenderPipeline(
     composer.addPass(new RenderPass(scene, camera));
     bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-      0.38,
-      0.42,
-      0.86,
+      ENGINE_TUNING_100.bloomStrength.initial,
+      ENGINE_TUNING_100.bloomRadius.initial,
+      ENGINE_TUNING_100.bloomThreshold.initial,
     );
     composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
@@ -548,9 +549,9 @@ export function createRenderPipeline(
       sunLight.shadow.mapSize.set(2048, 2048);
       bloomEnabled = true;
       if (bloomPass) {
-        bloomPass.strength = 0.52;
-        bloomPass.radius = 0.52;
-        bloomPass.threshold = 0.78;
+        bloomPass.strength = ENGINE_TUNING_100.bloomStrength.cinematic;
+        bloomPass.radius = ENGINE_TUNING_100.bloomRadius.cinematic;
+        bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.cinematic;
       }
     } else if (quality === 'ultra') {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
@@ -559,9 +560,9 @@ export function createRenderPipeline(
       sunLight.shadow.mapSize.set(1536, 1536);
       bloomEnabled = true;
       if (bloomPass) {
-        bloomPass.strength = 0.45;
-        bloomPass.radius = 0.46;
-        bloomPass.threshold = 0.82;
+        bloomPass.strength = ENGINE_TUNING_100.bloomStrength.ultra;
+        bloomPass.radius = ENGINE_TUNING_100.bloomRadius.ultra;
+        bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.ultra;
       }
     } else if (quality === 'high') {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
@@ -570,9 +571,9 @@ export function createRenderPipeline(
       sunLight.shadow.mapSize.set(1024, 1024);
       bloomEnabled = true;
       if (bloomPass) {
-        bloomPass.strength = 0.38;
-        bloomPass.radius = 0.42;
-        bloomPass.threshold = 0.86;
+        bloomPass.strength = ENGINE_TUNING_100.bloomStrength.high;
+        bloomPass.radius = ENGINE_TUNING_100.bloomRadius.high;
+        bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.high;
       }
     } else if (quality === 'medium') {
       renderer.setPixelRatio(1);

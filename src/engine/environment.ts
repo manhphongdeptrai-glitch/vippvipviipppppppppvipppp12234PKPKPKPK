@@ -25,7 +25,8 @@ export interface WorldEnvironment {
   brazierLights: THREE.PointLight[];
   waypointCrystal: THREE.Mesh;
   setQuality: (quality: GraphicsQuality) => void;
-  update: (elapsed: number) => void;
+  triggerFoliageImpulse: (x: number, y: number, z: number, strength?: number) => void;
+  update: (elapsed: number, dt?: number) => void;
   dispose: () => void;
 }
 
@@ -531,7 +532,15 @@ export function createWorldEnvironment(
     }
   };
 
-  const update = (elapsed: number) => {
+  const triggerFoliageImpulse = (x: number, y: number, z: number, strength = 1.0) => {
+    materials.windShaderUniforms.uShockOrigin.value.set(x, y, z);
+    materials.windShaderUniforms.uShockStrength.value = Math.max(
+      materials.windShaderUniforms.uShockStrength.value,
+      THREE.MathUtils.clamp(strength, 0.2, 1.8),
+    );
+  };
+
+  const update = (elapsed: number, dt = 0.016) => {
     waypointCrystal.rotation.y = elapsed * 0.9;
     waypointCrystal.position.y = obiY + 3.6 + Math.sin(elapsed * 2.2) * 0.28;
 
@@ -541,6 +550,15 @@ export function createWorldEnvironment(
     for (let i = 0; i < brazierLights.length; i++) {
       brazierLights[i].intensity = 3.2 + Math.sin(elapsed * 9.5 + i * 1.7) * 0.7;
     }
+
+    if (materials.windShaderUniforms.uShockStrength.value > 0.005) {
+      materials.windShaderUniforms.uShockStrength.value = THREE.MathUtils.damp(
+        materials.windShaderUniforms.uShockStrength.value,
+        0,
+        4.5,
+        dt,
+      );
+    }
   };
 
   return {
@@ -549,6 +567,7 @@ export function createWorldEnvironment(
     brazierLights,
     waypointCrystal,
     setQuality,
+    triggerFoliageImpulse,
     update,
     dispose: () => {
       geometriesToDispose.forEach((g) => g.dispose());

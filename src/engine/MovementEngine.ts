@@ -11,6 +11,7 @@ import {
   MovementSkillDefinition,
 } from './MovementCore';
 import { TerrainSystem, WATER_LEVEL } from './terrain';
+import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 
 export interface FighterMovementState {
@@ -319,11 +320,17 @@ export class MovementEngine {
         state.isFlying = !state.isFlying;
         if (state.isFlying) {
           state.grounded = false;
-          state.vy = Math.max(state.vy, skill.impulseUp);
-          state.vx += dirX * 6;
-          state.vz += dirZ * 6;
+          state.vy = Math.max(state.vy, skill.impulseUp * 1.38);
+          state.vx += dirX * 10;
+          state.vz += dirZ * 10;
+          state.spiralTimer = Math.max(state.spiralTimer, 0.78);
+          state.spiralRadius = Math.max(state.spiralRadius, 3.2);
+          state.spiralRpm = Math.max(state.spiralRpm, 2.2);
+          state.activeAnimOverride = 'spiral_flight';
+          state.activeAnimOverrideTimer = 0.78;
           this.vfx.spawnMagicCircle(pos.x, pos.y, pos.z, skill.vfxColorHex, 3.6, 0.75);
           this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, skill.vfxColorHex, 0.3, 4.5, 0.4);
+          this.vfx.spawnVortex(pos.x, pos.y, pos.z, skill.vfxColorHex, 2.6, 7.5, 0.7);
         } else {
           state.activeAnimOverride = 'landing';
           state.activeAnimOverrideTimer = 0.28;
@@ -515,11 +522,13 @@ export class MovementEngine {
         state.isFlying = true;
         state.grounded = false;
         state.spiralTimer = skill.duration;
-        state.spiralRadius = skill.spiralRadius || 4.0;
-        state.spiralRpm = skill.spiralRpm || 1.9;
-        state.vy = Math.max(state.vy, skill.impulseUp);
+        state.spiralRadius = skill.spiralRadius || 4.8;
+        state.spiralRpm = skill.spiralRpm || 2.35;
+        state.vy = Math.max(state.vy, skill.impulseUp * 1.15);
         state.vx += dirX * skill.impulseForward;
         state.vz += dirZ * skill.impulseForward;
+        state.activeAnimOverride = 'spiral_flight';
+        state.activeAnimOverrideTimer = Math.min(1.8, skill.duration * 0.55);
         this.vfx.spawnVortex(pos.x, pos.y, pos.z, skill.vfxColorHex, state.spiralRadius, 12, 1.1);
         break;
       }
@@ -714,23 +723,37 @@ export class MovementEngine {
       } else if (state.cooldowns[9] <= 0) {
         this.executeMovementSkill(state, 'wall_run', pos, yawRef, obstacles, target);
       }
-    } else if (dist > 34 && allowAutoSkills) {
-      if (state.cooldowns[4] <= 0 && dist < 52) {
-        state.pursuitModeLabel = 'Thuấn Di Truy Kích';
-        this.executeMovementSkill(state, 'teleport_dash', pos, yawRef, obstacles, target);
+    } else if (dist > ENGINE_TUNING_100.pursuitWorldTravelDist && allowAutoSkills) {
+      if (state.cooldowns[18] <= 0) {
+        state.pursuitModeLabel = 'Du Hành Truy Sát';
+        this.executeMovementSkill(state, 'world_travel', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[14] <= 0) {
+        state.pursuitModeLabel = 'Bay Xoắn Áp Sát';
+        this.executeMovementSkill(state, 'spiral_flight', pos, yawRef, obstacles, target);
       } else if (state.cooldowns[0] <= 0) {
         state.pursuitModeLabel = 'Siêu Tốc Truy Đuổi';
         this.executeMovementSkill(state, 'super_speed', pos, yawRef, obstacles, target);
       }
-    } else if (dist > 14 && allowAutoSkills && state.cooldowns[8] <= 0 && Math.random() < 0.04) {
+    } else if (dist > ENGINE_TUNING_100.pursuitTeleportDist && allowAutoSkills) {
+      if (state.cooldowns[4] <= 0) {
+        state.pursuitModeLabel = 'Thuấn Di Truy Kích';
+        this.executeMovementSkill(state, 'teleport_dash', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[16] <= 0) {
+        state.pursuitModeLabel = 'Đuổi Theo Trên Không';
+        this.executeMovementSkill(state, 'aerial_chase', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[0] <= 0) {
+        state.pursuitModeLabel = 'Siêu Tốc Truy Đuổi';
+        this.executeMovementSkill(state, 'super_speed', pos, yawRef, obstacles, target);
+      }
+    } else if (dist > 14 && allowAutoSkills && state.cooldowns[8] <= 0 && Math.random() < 0.08) {
       state.pursuitModeLabel = 'Lướt Sét Đón Đầu';
       this.executeMovementSkill(state, 'lightning_dash', pos, yawRef, obstacles, target);
     } else {
       state.pursuitModeLabel = state.isFlying ? 'Ngự Không Bám Sát' : 'Chạy Bám Đuổi';
     }
 
-    if (state.isFlying && pos.y < target.pos.y + 1.5) ascend = true;
-    if (state.isFlying && pos.y > target.pos.y + 3.2 && dyRaw < -1.5) descend = true;
+    if (state.isFlying && pos.y < target.pos.y + 1.8) ascend = true;
+    if (state.isFlying && pos.y > target.pos.y + 4.5 && dyRaw < -2.2) descend = true;
 
     return {
       moveX: aimX,
@@ -875,17 +898,20 @@ export class MovementEngine {
       const desiredVx = input.hasInput ? input.moveX * targetSpeed : 0;
       const desiredVz = input.hasInput ? input.moveZ * targetSpeed : 0;
 
-      // Spiral Flight Helical Tangential Boost
+      // Spiral Flight Helical Tangential Boost & Upward Climb
       let spiralAddX = 0;
       let spiralAddZ = 0;
       if (state.spiralTimer > 0 && state.isFlying) {
         state.spiralPhase += dt * state.spiralRpm * Math.PI * 2;
         const tangentX = -Math.sin(state.spiralPhase);
         const tangentZ = Math.cos(state.spiralPhase);
-        const spiralSpd = state.spiralRadius * state.spiralRpm * 3.1;
+        const spiralSpd = state.spiralRadius * state.spiralRpm * 3.4;
         spiralAddX = tangentX * spiralSpd;
         spiralAddZ = tangentZ * spiralSpd;
-        state.vy = THREE.MathUtils.damp(state.vy, 3.8 + Math.sin(state.spiralPhase) * 2.2, 6, dt);
+        const desiredSpiralClimb = input.descendHeld
+          ? -prof.flightClimbSpeed
+          : (input.ascendHeld ? prof.flightClimbSpeed * 0.85 : 6.2) + Math.sin(state.spiralPhase) * 2.8;
+        state.vy = THREE.MathUtils.damp(state.vy, desiredSpiralClimb, 6.5, dt);
       }
 
       if (state.slideTimer > 0) {
@@ -1077,8 +1103,8 @@ export class MovementEngine {
     }
 
     // Clamp ceiling altitude cleanly
-    if (pos.y > 140) {
-      pos.y = 140;
+    if (pos.y > 185) {
+      pos.y = 185;
       state.vy = Math.min(state.vy, 0);
     }
 

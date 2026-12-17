@@ -18,18 +18,37 @@ import {
   CHARACTER_DATABASE,
   CharacterClass,
   CharacterDefinition,
+  getEffectiveCharacterStats,
+  RaceId,
 } from '../engine/CharacterDatabase';
+import { OUTFIT_STYLE_LABELS } from '../engine/ClassDatabase';
+import { EVOLUTION_TIERS, EvolutionTier, getEvolutionTier } from '../engine/EvolutionDatabase';
 import { BATTLEFIELD_MAPS, BattlefieldMapId } from '../engine/MapManager';
 import { CATEGORY9_META, SkillCategory9 } from '../engine/SkillCore';
 import { getCharacterSkills, SkillConfig, SKILLS_PER_CHARACTER, TOTAL_SKILLS_COUNT } from '../engine/SkillDatabase';
+
+const ALL_RACES: RaceId[] = [
+  'Nhân Tộc',
+  'Long Tộc',
+  'Thú Nhân',
+  'Thiên Sứ',
+  'Ác Ma',
+  'Hư Không',
+  'Cơ Giới',
+  'Linh Thể',
+];
 
 interface RosterModalProps {
   open: boolean;
   initialTab?: 'heroes' | 'maps';
   activeCharacterId: string;
   activeMapId: string;
+  playerEvolutionTier: EvolutionTier;
+  rpgEssence: number;
+  gold: number;
   onClose: () => void;
   onSelectCharacter: (charId: string) => void;
+  onUpgradeEvolution: () => void;
   onCastSkill: (slot: number) => void;
   onSelectMap: (mapId: BattlefieldMapId) => void;
 }
@@ -48,8 +67,12 @@ export function RosterModal({
   initialTab = 'heroes',
   activeCharacterId,
   activeMapId,
+  playerEvolutionTier,
+  rpgEssence,
+  gold,
   onClose,
   onSelectCharacter,
+  onUpgradeEvolution,
   onCastSkill,
   onSelectMap,
 }: RosterModalProps) {
@@ -59,6 +82,7 @@ export function RosterModal({
   }, [open, initialTab]);
 
   const [selectedClass, setSelectedClass] = useState<CharacterClass | 'ALL'>('ALL');
+  const [selectedRace, setSelectedRace] = useState<RaceId | 'ALL'>('ALL');
   const [skillCat, setSkillCat] = useState<SkillCategory9 | 'all'>('all');
   const [skillQuery, setSkillQuery] = useState('');
   const [query, setQuery] = useState('');
@@ -69,19 +93,21 @@ export function RosterModal({
     const q = query.trim().toLowerCase();
     return CHARACTER_DATABASE.filter((c) => {
       if (selectedClass !== 'ALL' && c.charClass !== selectedClass) return false;
+      if (selectedRace !== 'ALL' && c.race !== selectedRace) return false;
       if (!q) return true;
       return (
         c.name.toLowerCase().includes(q) ||
         c.charClass.toLowerCase().includes(q) ||
         c.sect.toLowerCase().includes(q) ||
+        c.race.toLowerCase().includes(q) ||
         String(c.index).includes(q)
       );
     });
-  }, [selectedClass, query]);
+  }, [selectedClass, selectedRace, query]);
 
   useEffect(() => {
     setPage(0);
-  }, [selectedClass, query]);
+  }, [selectedClass, selectedRace, query]);
 
   const totalPages = Math.max(1, Math.ceil(filteredChars.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -188,7 +214,7 @@ export function RosterModal({
                         : 'bg-white/5 text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    Tất cả ({CHARACTER_DATABASE.length.toLocaleString('vi-VN')})
+                    15 Hệ Phái ({CHARACTER_DATABASE.length.toLocaleString('vi-VN')})
                   </button>
                   {ALL_CHARACTER_CLASSES.map((cls) => (
                     <button
@@ -201,6 +227,31 @@ export function RosterModal({
                       }`}
                     >
                       {cls}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    onClick={() => setSelectedRace('ALL')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                      selectedRace === 'ALL'
+                        ? 'bg-emerald-500 text-slate-950 font-semibold'
+                        : 'bg-white/5 text-slate-400 hover:bg-white/10'
+                    }`}
+                  >
+                    Tất Cả Chủng Tộc
+                  </button>
+                  {ALL_RACES.map((rc) => (
+                    <button
+                      key={rc}
+                      onClick={() => setSelectedRace(rc)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                        selectedRace === rc
+                          ? 'bg-emerald-500 text-slate-950 font-semibold'
+                          : 'bg-white/5 text-slate-400 hover:bg-white/10'
+                      }`}
+                    >
+                      {rc}
                     </button>
                   ))}
                 </div>
@@ -305,23 +356,52 @@ export function RosterModal({
                 </div>
 
                 <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px]">
+                  <span className="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-400/35 text-purple-200">
+                    {inspectedChar.race} · {inspectedChar.gender} · {OUTFIT_STYLE_LABELS[inspectedChar.outfitStyle]}
+                  </span>
                   <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200">
-                    {getAccessoryLabel(inspectedChar.backAccessory)}
+                    {getAccessoryLabel(inspectedChar.backAccessory)} · {inspectedChar.movementSkillIds.length} Skill Di Chuyển
                   </span>
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/35 text-sky-200">
                     <Camera className="w-3 h-3" /> {inspectedChar.camPreset.label}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-200">
-                    Hồi +{inspectedChar.regenRate} HP/s · Giọng {inspectedChar.voiceProfile}
-                  </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-4 gap-2 text-center font-mono-tabular">
-                  <StatChip label="HP" value={inspectedChar.maxHp} color="text-rose-400" />
-                  <StatChip label="MP" value={inspectedChar.maxMp} color="text-sky-400" />
-                  <StatChip label="ATK" value={inspectedChar.attackPower} color="text-amber-300" />
-                  <StatChip label="DEF" value={inspectedChar.defense} color="text-emerald-300" />
-                </div>
+                {(() => {
+                  const tierToUse =
+                    inspectedChar.id === activeCharacterId ? playerEvolutionTier : inspectedChar.defaultEvolutionTier;
+                  const evo = getEvolutionTier(tierToUse);
+                  const eff = getEffectiveCharacterStats(inspectedChar, tierToUse);
+                  const nextEvo = tierToUse < 7 ? EVOLUTION_TIERS[tierToUse] : null;
+                  const canAfford = nextEvo ? gold >= nextEvo.goldCost && rpgEssence >= nextEvo.essenceCost : false;
+                  return (
+                    <>
+                      <div className="mt-2.5 rounded-lg bg-[#0b101b] border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold" style={{ color: evo.badgeColor }}>
+                            Cấp Tiến Hóa {evo.tier}/7: {evo.nameVi} (x{evo.statMultiplier} Chỉ Số)
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">{evo.unlockedFeatureVi}</div>
+                        </div>
+                        {inspectedChar.id === activeCharacterId && nextEvo && (
+                          <button
+                            onClick={onUpgradeEvolution}
+                            disabled={!canAfford}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 text-[10px] font-bold shrink-0 whitespace-nowrap"
+                          >
+                            Tiến Hóa ({nextEvo.goldCost}V · {nextEvo.essenceCost}TH)
+                          </button>
+                        )}
+                      </div>
+                      <div className="mt-2.5 grid grid-cols-4 gap-2 text-center font-mono-tabular">
+                        <StatChip label="HP" value={eff.maxHp} color="text-rose-400" />
+                        <StatChip label="MP" value={eff.maxMp} color="text-sky-400" />
+                        <StatChip label="ATK" value={eff.attackPower} color="text-amber-300" />
+                        <StatChip label="DEF" value={eff.defense} color="text-emerald-300" />
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="px-4 py-2 text-[11px] font-semibold text-slate-300 border-b border-white/10 space-y-2">

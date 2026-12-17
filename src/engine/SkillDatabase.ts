@@ -96,21 +96,21 @@ export const SKILL_ARCHETYPES_30 = SKILL_ARCHETYPES_ALL.slice(0, 30);
 export const SKILL_ARCHETYPES_60 = SKILL_ARCHETYPES_ALL.slice(0, 60);
 
 const CLASS_SKILL_PREFIX: Record<CharacterClass, string> = {
-  'Kiếm khách': 'Thanh Phong',
-  'Võ tăng': 'Kim Cương',
-  'Sát thủ': 'U Minh',
-  'Pháp sư': 'Tinh Tú',
-  'Cung thủ': 'Thần Tiễn',
-  'Xạ thủ': 'Lôi Hỏa',
-  'Chiến binh': 'Thiết Huyết',
-  'Long thần': 'Thái Cổ Long',
-  'Ma kiếm': 'Huyết Ma',
-  'Kiếm tiên': 'Thái Bạch',
-  'Thiên sư': 'Ngũ Lôi',
-  'Võ sĩ quyền cước': 'Bá Vương',
-  'Chiến binh nguyên tố': 'Hỗn Nguyên',
-  'Quái vật chiến đấu': 'Cuồng Thú',
-  'Boss huyền thoại': 'Diệt Thế',
+  'THIÊN KIẾM': 'Cửu Thiên Kiếm',
+  'HỎA LONG': 'Viêm Long',
+  'BĂNG THẦN': 'Cực Băng',
+  'LÔI ĐẾ': 'Cửu Tiêu Lôi',
+  'HẮC ÁM': 'U Minh Hắc Ám',
+  'THÁNH QUANG': 'Thánh Quang',
+  'CUỒNG THÚ': 'Cuồng Thú',
+  'PHONG THẦN': 'Thanh Phong',
+  'ĐỊA THẠCH': 'Bàn Thạch',
+  'HUYẾT MA': 'Huyết Ma',
+  'KHÔNG GIAN': 'Thái Hư',
+  'LINH HỒN': 'Thần Hồn',
+  'CƠ GIỚI': 'Quỹ Đạo',
+  'ĐỘC VƯƠNG': 'Vạn Độc',
+  'HỖN MANG': 'Thái Sơ Hỗn Mang',
 };
 
 const SKILL_CACHE = new Map<string, SkillConfig[]>();

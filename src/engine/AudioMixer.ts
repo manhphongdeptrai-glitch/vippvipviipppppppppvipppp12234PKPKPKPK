@@ -53,6 +53,7 @@ export class AudioMixer {
 
   private masterBus: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
+  private mediaDest: MediaStreamAudioDestinationNode | null = null;
   private buses: Partial<Record<AudioBusName, GainNode>> = {};
   private musicDuckGain: GainNode | null = null;
   private envDuckGain: GainNode | null = null;
@@ -173,6 +174,11 @@ export class AudioMixer {
     limiter.attack.setValueAtTime(0.003, now);
     limiter.release.setValueAtTime(0.16, now);
     limiter.connect(ctx.destination);
+    if (typeof ctx.createMediaStreamDestination === 'function') {
+      const mDest = ctx.createMediaStreamDestination();
+      limiter.connect(mDest);
+      this.mediaDest = mDest;
+    }
     this.limiter = limiter;
 
     const masterBus = ctx.createGain();
@@ -384,6 +390,28 @@ export class AudioMixer {
     const ctx = this.ensureContext();
     if (!ctx) return null;
     return this.buses[bus] || this.masterBus || ctx.destination;
+  }
+
+  public getCaptureStream(): MediaStream | null {
+    this.ensureContext();
+    return this.mediaDest ? this.mediaDest.stream : null;
+  }
+
+  public emitSyncTestPulse(): number {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.limiter) return 0;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1000, now);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+    osc.connect(g).connect(this.limiter);
+    osc.start(now);
+    osc.stop(now + 0.06);
+    return now;
   }
 
   public triggerDucking(level = 0.42, holdSec = 0.9) {
@@ -742,6 +770,7 @@ export class AudioMixer {
     }
     this.masterBus = null;
     this.limiter = null;
+    this.mediaDest = null;
     this.buses = {};
   }
 }

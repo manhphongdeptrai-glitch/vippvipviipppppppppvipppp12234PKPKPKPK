@@ -47,7 +47,7 @@ export interface DirectorFrameSnapshot {
   nearbyHostiles: number;
   combatHeat: number;
   bossActive: boolean;
-  bossPhase: 1 | 2;
+  bossPhase: 1 | 2 | 3;
   weather: WeatherMode;
   biome: BiomeId;
   mapId: BattlefieldMapId;
@@ -86,13 +86,16 @@ export function resolveWeaponFamily(weaponStyle?: string, charClass?: string): W
   if (w === 'voidstaff') return 'staff';
   if (w === 'bow') return 'bow';
   if (w === 'rifle') return 'rifle';
-  if (c.includes('sát thủ')) return 'daggers';
-  if (c.includes('võ') || c.includes('chiến binh')) return 'hammer';
-  if (c.includes('ma kiếm')) return 'greatsword';
-  if (c.includes('long thần') || c.includes('kiếm tiên')) return 'legendary';
-  if (c.includes('pháp sư') || c.includes('thiên sư')) return 'staff';
-  if (c.includes('cung')) return 'bow';
-  if (c.includes('xạ')) return 'rifle';
+  if (w === 'daggers') return 'daggers';
+  if (w === 'greatsword') return 'greatsword';
+  if (w === 'gauntlets') return 'hammer';
+  if (c.includes('hắc ám') || c.includes('độc')) return 'daggers';
+  if (c.includes('cuồng thú') || c.includes('địa thạch') || c.includes('thánh quang')) return 'hammer';
+  if (c.includes('hỏa long') || c.includes('huyết ma')) return 'greatsword';
+  if (c.includes('hỗn mang') || c.includes('thiên kiếm')) return 'legendary';
+  if (c.includes('băng thần') || c.includes('không gian') || c.includes('linh hồn')) return 'staff';
+  if (c.includes('phong thần')) return 'bow';
+  if (c.includes('cơ giới')) return 'rifle';
   return 'sword';
 }
 
@@ -110,7 +113,7 @@ export class AudioDirector {
   private bossPhaseTransitionTimer = 0;
   private cinematicTimer = 0;
   private footstepAccum = 0;
-  private prevBossPhase: 1 | 2 = 1;
+  private prevBossPhase: 1 | 2 | 3 = 1;
   private prevVictoryBanner = false;
   private prevPlayerDead = false;
 
@@ -204,7 +207,7 @@ export class AudioDirector {
     this.surfaceMat = this.resolveSurfaceMaterial(snap.biome, snap.mapId, snap.isWaterRunning || snap.nearWater);
 
     // 3. Detect Boss Phase Transition / Victory / Defeat events
-    if (snap.bossActive && snap.bossPhase === 2 && this.prevBossPhase === 1) {
+    if (snap.bossActive && snap.bossPhase > this.prevBossPhase) {
       this.triggerBossPhaseTransition(snap.playerPos);
     }
     this.prevBossPhase = snap.bossPhase;
@@ -246,8 +249,8 @@ export class AudioDirector {
       intensity = 0.92;
     } else if (snap.bossActive) {
       nextState = 'BOSS_BATTLE';
-      nextMood = snap.bossPhase === 2 ? 'final_boss' : 'boss';
-      intensity = snap.bossPhase === 2 ? 0.98 : 0.84;
+      nextMood = snap.bossPhase >= 2 ? 'final_boss' : 'boss';
+      intensity = snap.bossPhase === 3 ? 1.0 : snap.bossPhase === 2 ? 0.94 : 0.84;
     } else if (isAerial && inAnyCombat) {
       nextState = 'AERIAL_COMBAT';
       nextMood = 'aerial_combat';
