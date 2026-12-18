@@ -344,25 +344,53 @@ export class AudioDirector {
       comboStep?: number;
       swingSpeed?: number;
       material?: TargetImpactMaterial;
+      impactForce?: number;
     },
   ) {
     const key = `wp_${family}_${event}`;
-    const cooldown = event === 'weapon_hit' || event === 'light_attack' ? 35 : 55;
+    const cooldown =
+      event === 'weapon_hit' || event === 'punch_flesh' || event === 'kick_flesh' || event === 'sword_slash_hit'
+        ? 45
+        : event === 'weapon_clash' || event === 'metal_clash' || event === 'parry_clang'
+          ? 52
+          : event === 'midair_collision' || event === 'shockwave'
+            ? 85
+            : 55;
 
     this.markCombatActivity(3.0);
     const spec = WEAPON_PROFILES[family];
     const combo = opts?.comboStep ?? 1;
     const speedMult = opts?.swingSpeed ?? 1.0;
+    const forceScale = Math.max(0.55, Math.min(1.65, opts?.impactForce ?? 1.0));
     const pitchJitter = (0.94 + Math.random() * 0.12) * (1 + (combo - 1) * 0.06) * speedMult;
 
-    const isCritOrUlt = event === 'critical_hit' || event === 'ultimate_attack' || event === 'perfect_parry';
-    const bus = event === 'ultimate_attack' ? 'skills' : isCritOrUlt || event.includes('hit') ? 'combat' : 'weapons';
-    const dur = event === 'ultimate_attack' ? 0.72 : event === 'weapon_charge' ? 0.45 : 0.28;
+    const isCritOrUlt =
+      event === 'critical_hit' ||
+      event === 'ultimate_attack' ||
+      event === 'boss_ultimate' ||
+      event === 'perfect_parry' ||
+      event === 'parry_clang' ||
+      event === 'metal_clash' ||
+      event === 'midair_collision' ||
+      event === 'shockwave' ||
+      event === 'weapon_clash';
+    const bus = event === 'ultimate_attack' || event === 'boss_ultimate' ? 'skills' : isCritOrUlt || event.includes('hit') || event.includes('flesh') || event.includes('fall') ? 'combat' : 'weapons';
+    const dur =
+      event === 'ultimate_attack' || event === 'boss_ultimate'
+        ? 0.78
+        : event === 'midair_collision' || event === 'shockwave'
+          ? 0.56
+          : event === 'weapon_charge'
+            ? 0.45
+            : event === 'weapon_clash' || event === 'metal_clash'
+              ? 0.38
+              : 0.28;
 
     const route = this.mixer.allocateRoute(bus, dur, {
-      priority: event === 'ultimate_attack' ? 9 : isCritOrUlt ? 8 : 6,
+      priority: event === 'ultimate_attack' || event === 'boss_ultimate' || event === 'midair_collision' ? 9 : isCritOrUlt ? 8 : 6,
       throttleKey: key,
       throttleMs: cooldown,
+      reverbSend: event === 'weapon_clash' || event === 'perfect_parry' || event === 'metal_clash' || event === 'midair_collision' ? 0.45 : undefined,
       ...opts,
     });
     if (!route) return;
@@ -370,6 +398,48 @@ export class AudioDirector {
     const { ctx, now, input, dopplerScale, lod } = route;
     const pitch = pitchJitter * dopplerScale;
     const baseHz = spec.pitchBase * pitch;
+
+    // 0. Specialized High-Realism Impact, Collision & Rush Events
+    if (event === 'punch_flesh' || event === 'kick_flesh') {
+      const isKick = event === 'kick_flesh';
+      const vol = (isKick ? 0.24 : 0.19) * forceScale;
+      this.spawnToneSweep(ctx, input, now, isKick ? 132 : 168, isKick ? 34 : 46, isKick ? 0.19 : 0.14, 'triangle', vol);
+      this.spawnFilteredNoise(ctx, input, now, 0.11, 'lowpass', isKick ? 920 : 1250, 160, 0.14 * forceScale);
+      return;
+    }
+    if (event === 'sword_slash_hit') {
+      this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 2400 * pitch, 680, 0.17 * forceScale);
+      this.spawnToneSweep(ctx, input, now, 220 * pitch, 48, 0.16, 'sawtooth', 0.16 * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch, 0.24, 0.11 * forceScale);
+      return;
+    }
+    if (event === 'midair_collision') {
+      // Heavy 3D sky collision boom + metallic ring + shockwave burst
+      this.mixer.triggerDucking(0.32, 0.55);
+      this.spawnToneSweep(ctx, input, now, 185, 32, 0.44, 'sawtooth', 0.28 * forceScale);
+      this.spawnToneSweep(ctx, input, now, 92, 24, 0.52, 'sine', 0.26 * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.36, 'bandpass', 1900, 260, 0.24 * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now, 2420 * pitch, 0.38, 0.18 * forceScale);
+      return;
+    }
+    if (event === 'ground_fall' || event === 'shockwave') {
+      const isWave = event === 'shockwave';
+      this.spawnToneSweep(ctx, input, now, isWave ? 130 : 96, 26, isWave ? 0.42 : 0.28, 'sine', (isWave ? 0.25 : 0.2) * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, isWave ? 0.34 : 0.22, 'lowpass', 780, 95, 0.2 * forceScale);
+      return;
+    }
+    if (event === 'highspeed_rush') {
+      this.spawnFilteredNoise(ctx, input, now, 0.28, 'bandpass', 720 * pitch, 2800 * pitch, 0.16 * forceScale);
+      this.spawnToneSweep(ctx, input, now, 180 * pitch, 540 * pitch, 0.22, 'sine', 0.11 * forceScale);
+      return;
+    }
+    if (event === 'boss_ultimate') {
+      this.mixer.triggerDucking(0.45, 0.85);
+      this.spawnToneSweep(ctx, input, now, 160, 24, 0.72, 'sawtooth', 0.3);
+      this.spawnFilteredNoise(ctx, input, now, 0.56, 'bandpass', 1400, 180, 0.26);
+      this.spawnMetallicShimmer(ctx, input, now, 1180 * pitch, 0.52, 0.16);
+      return;
+    }
 
     // 1. Draw / Sheathe / Idle
     if (event === 'draw' || event === 'sheathe' || event === 'idle') {
@@ -398,31 +468,42 @@ export class AudioDirector {
       return;
     }
 
-    // 3. Shield Block / Perfect Parry / Weapon Clash / Weapon Break
-    if (event === 'shield_block' || event === 'perfect_parry' || event === 'weapon_clash' || event === 'weapon_break') {
-      const isParry = event === 'perfect_parry';
+    // 3. Shield Block / Perfect Parry / Parry Clang / Weapon Clash / Metal Clash / Weapon Break
+    if (
+      event === 'shield_block' ||
+      event === 'perfect_parry' ||
+      event === 'parry_clang' ||
+      event === 'weapon_clash' ||
+      event === 'metal_clash' ||
+      event === 'weapon_break'
+    ) {
+      const isParry = event === 'perfect_parry' || event === 'parry_clang';
+      const isClash = event === 'weapon_clash' || event === 'metal_clash';
       if (isParry) this.music.triggerStinger('parry');
-      const ringHz = isParry ? 2450 : event === 'weapon_clash' ? 1980 : 620;
-      this.spawnMetallicShimmer(ctx, input, now, ringHz * pitch, isParry ? 0.42 : 0.25, isParry ? 0.18 : 0.13);
-      this.spawnToneSweep(ctx, input, now, isParry ? 420 : 210, 62, 0.18, 'triangle', 0.16);
-      this.spawnFilteredNoise(ctx, input, now, 0.12, 'highpass', 1800, 750, 0.11);
+      const ringHz = isParry ? 2550 : isClash ? 2180 : 620;
+      this.spawnMetallicShimmer(ctx, input, now, ringHz * pitch, isParry || isClash ? 0.42 : 0.25, (isParry ? 0.24 : isClash ? 0.22 : 0.14) * forceScale);
+      if (isClash || isParry) {
+        this.spawnMetallicShimmer(ctx, input, now, 3260 * pitch, 0.28, 0.16 * forceScale);
+        this.spawnMetallicShimmer(ctx, input, now, 1340 * pitch, 0.32, 0.14 * forceScale);
+      }
+      this.spawnToneSweep(ctx, input, now, isParry ? 440 : isClash ? 360 : 210, 62, 0.18, 'triangle', (isClash ? 0.2 : 0.16) * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.14, 'highpass', 1800, 750, (isClash ? 0.17 : 0.12) * forceScale);
       return;
     }
 
-    // 4. Hit Events (weapon_hit, armor_hit, critical_hit) modulated by target material
+    // 4. Hit Events (weapon_hit, armor_hit, critical_hit) modulated by target material & force
     if (event === 'weapon_hit' || event === 'armor_hit' || event === 'critical_hit') {
       const mat: TargetImpactMaterial = opts?.material || (event === 'armor_hit' ? 'armor' : 'flesh');
       const isCrit = event === 'critical_hit';
-      const subVol = (isCrit ? 0.24 : 0.15) * Math.min(1.4, spec.weight);
+      const subVol = (isCrit ? 0.24 : 0.15) * Math.min(1.4, spec.weight) * forceScale;
 
-      // Transient crack + sub punch
       this.spawnToneSweep(ctx, input, now, isCrit ? 210 : 145, 38, isCrit ? 0.24 : 0.15, isCrit ? 'sawtooth' : 'triangle', subVol);
 
       if (mat === 'armor' || mat === 'shield' || mat === 'stone') {
-        this.spawnMetallicShimmer(ctx, input, now, (mat === 'stone' ? 540 : 1680) * pitch, 0.2, 0.11);
-        this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 1800, 620, 0.12);
+        this.spawnMetallicShimmer(ctx, input, now, (mat === 'stone' ? 540 : 1680) * pitch, 0.2, 0.11 * forceScale);
+        this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 1800, 620, 0.12 * forceScale);
       } else {
-        this.spawnFilteredNoise(ctx, input, now, 0.12, 'lowpass', 1100, 180, 0.14);
+        this.spawnFilteredNoise(ctx, input, now, 0.12, 'lowpass', 1100, 180, 0.14 * forceScale);
       }
 
       if (isCrit && lod !== 'far') {

@@ -52,6 +52,14 @@ export interface TwistEventSpec {
   triggerAtPct: number;
 }
 
+export interface ScenarioMissionStep {
+  missionNumber: number; // 1..200
+  stageLabel: string;
+  titleVi: string;
+  objectiveVi: string;
+  targetCount: number;
+}
+
 export interface ScenarioDefinition {
   id: string; // SCN-0001 .. SCN-1000
   index: number; // 1 .. 1000
@@ -69,9 +77,13 @@ export interface ScenarioDefinition {
   durationSec: number;
   rewardGold: number;
   rewardEssence: number;
+  missionsCount: number;
+  wallFirstSiege: boolean;
   gameplaySignature: string;
   flowSummaryVi: string[];
 }
+
+export const MISSIONS_PER_SCENARIO = 200;
 
 export const SCENARIO_TERRAINS: ScenarioTerrainSpec[] = [
   { id: 'ter-01', nameVi: 'Thành Cổ Omega Tường Đôi', mapId: 'ancient_citadel', center: [0, 120], weather: 'clear', envInteractionVi: 'Cổng thành có thể phá hủy & máy bắn đá trên tường thành' },
@@ -196,6 +208,12 @@ function build1000Scenarios(): ScenarioDefinition[] {
     const num = String(i + 1).padStart(4, '0');
     const title = `Chiến Dịch #${i + 1}: ${obj.labelVi} tại ${terrain.nameVi}`;
 
+    const wallFirstSiege =
+      org.id === 'siege_assault' ||
+      org.id === 'wave_defense' ||
+      obj.kind === 'siege_cores' ||
+      i % 3 === 0;
+
     scenarios.push({
       id: `SCN-${num}`,
       index: i + 1,
@@ -213,11 +231,15 @@ function build1000Scenarios(): ScenarioDefinition[] {
       durationSec: 150 + (i % 5) * 30,
       rewardGold: 320 + (i % 10) * 65,
       rewardEssence: 1 + (i % 4),
+      missionsCount: MISSIONS_PER_SCENARIO,
+      wallFirstSiege,
       gameplaySignature: sig,
       flowSummaryVi: [
-        `1. Khởi chiến tại ${terrain.nameVi} (${terrain.envInteractionVi}).`,
+        wallFirstSiege
+          ? `1. Công phá Tường Thành tiền tuyến tại ${terrain.nameVi} trước khi Boss xuất hiện.`
+          : `1. Khởi chiến tại ${terrain.nameVi} (${terrain.envInteractionVi}).`,
         `2. Áp dụng lối di chuyển ${mov.labelVi}: ${mov.locomotionRuleVi}.`,
-        `3. Thực hiện mục tiêu ${obj.labelVi} theo thể thức ${org.labelVi}.`,
+        `3. Vượt qua chuỗi ${MISSIONS_PER_SCENARIO} nhiệm vụ cốt truyện (${obj.labelVi}).`,
         `4. Sự kiện giữa trận (${twist.triggerAtPct}%): ${twist.labelVi} — ${twist.effectVi}.`,
       ],
     });
@@ -230,3 +252,53 @@ export const SCENARIO_DATABASE: ScenarioDefinition[] = build1000Scenarios();
 export const SCENARIO_BY_ID: Record<string, ScenarioDefinition> = Object.fromEntries(
   SCENARIO_DATABASE.map((s) => [s.id, s]),
 );
+
+const MISSION_CACHE = new Map<string, ScenarioMissionStep[]>();
+
+const MISSION_ACT_VERBS: Array<[string, string[]]> = [
+  [
+    'Hồi I · Khai Chiến & Phá Tường Thành',
+    ['Dàn hàng trên không 30m tiến quân', 'Đánh sập tiền đồn tường thành', 'Phá hủy cổng chắn pháo đài', 'Quét sạch quân tiên phong'],
+  ],
+  [
+    'Hồi II · Đoạt Trụ & Truy Kích',
+    ['Chiếm giữ Trụ Cổ Ngữ chiến lược', 'Tung chưởng tầm xa 15–20m đẩy lùi địch', 'Truy đuổi kỵ binh đối phương', 'Cắt đứt tiếp viện ma thú'],
+  ],
+  [
+    'Hồi III · Đột Kích Điểm Cao',
+    ['Đứng trên điểm cao quan sát chiến trường', 'Lao thiên giáng phục kích đội hình', 'Phá vỡ vòng vây pháp trận', 'Bảo vệ chiến xa tiến công'],
+  ],
+  [
+    'Hồi IV · Áp Sát Lãnh Địa Boss',
+    ['Đánh bại hộ vệ khổng lồ bảo kê Boss', 'Phá hủy lõi năng lượng hộ thể', 'Giải phong ấn tầng cao', 'Áp sát trận địa cuối cùng'],
+  ],
+  [
+    'Hồi V · Quyết Chiến Thiên Đỉnh',
+    ['Đạp đầu Boss khổng lồ phá thế', 'Né đòn câm lặng & phản công liên hoàn', 'Kích nổ tuyệt kỹ 9 giai đoạn', 'Hạ gục Boss hoàn tất chiến dịch'],
+  ],
+];
+
+export function getScenarioMissions(scenarioId: string): ScenarioMissionStep[] {
+  const cached = MISSION_CACHE.get(scenarioId);
+  if (cached) return cached;
+  const scn = SCENARIO_BY_ID[scenarioId] || SCENARIO_DATABASE[0];
+  const list: ScenarioMissionStep[] = [];
+  for (let m = 1; m <= MISSIONS_PER_SCENARIO; m++) {
+    const actIdx = Math.min(4, Math.floor((m - 1) / 40));
+    const [stageLabel, verbs] = MISSION_ACT_VERBS[actIdx];
+    const verb = verbs[(m + scn.index) % verbs.length];
+    const targetCount = m % 40 === 0 ? 1 : 3 + ((m + scn.index) % 8);
+    list.push({
+      missionNumber: m,
+      stageLabel,
+      titleVi: `Nhiệm vụ ${m}/${MISSIONS_PER_SCENARIO}: ${verb}`,
+      objectiveVi:
+        m <= 10 && scn.wallFirstSiege
+          ? `Phá Tường Thành tại ${scn.terrain.nameVi} trước khi ${scn.featuredBossName} xuất hiện`
+          : `${verb} tại ${scn.terrain.nameVi} (${scn.movementMode.labelVi})`,
+      targetCount,
+    });
+  }
+  MISSION_CACHE.set(scn.id, list);
+  return list;
+}

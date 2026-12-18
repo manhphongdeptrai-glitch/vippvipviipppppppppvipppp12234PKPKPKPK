@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { AI_TACTICS_20 } from './AIBehaviorDatabase';
 import { BOSS_ANIM_CURVES, BossAnimState } from './AnimationDatabase';
 import { AudioDirector } from './AudioDirector';
-import { BOSS_DATABASE } from './BossDatabase';
+import { BOSS_DATABASE, NEW_10_BOSS_SKILL_SPECS } from './BossDatabase';
 import { CHARACTER_DATABASE } from './CharacterDatabase';
 import { CLASS_DATABASE } from './ClassDatabase';
 import {
@@ -10,20 +11,36 @@ import {
   createRagdollState,
   resolveFighterCollisions,
   stepRagdollSolver,
+  ZERO_RAGDOLL_POSE,
 } from './CombatPhysics';
 import { FighterRuntime } from './CombatSystem';
 import { CommentatorEventType, CommentatorSystem } from './CommentatorSystem';
 import { CrowdInstancer } from './CrowdInstancer';
 import { EnemyManager } from './enemies';
+import { WEAPON_CATALOG, WEAPON_FAMILY_CATEGORIES } from './EquipmentDatabase';
 import { EVOLUTION_TIERS } from './EvolutionDatabase';
+import { InteractiveBattlefield } from './InteractiveBattlefield';
 import { LegionSystem } from './LegionSystem';
 import { BATTLEFIELD_MAPS } from './MapManager';
 import { MonsterInvasionManager } from './MonsterInvasion';
+import { MOUNT_CATALOG_12, MountSystem } from './MountSystem';
 import { MOVEMENT_SKILLS_200 } from './MovementCatalog200';
-import { SCENARIO_DATABASE } from './ScenarioDatabase';
+import { SUPERMAN_10_SKILLS } from './MovementEngine';
+import { computeSaveChecksum, createDefaultSaveState, verifySaveChecksum } from './SaveSystem';
+import { getScenarioMissions, MISSIONS_PER_SCENARIO, SCENARIO_DATABASE } from './ScenarioDatabase';
 import { SKILLS_PER_CHARACTER } from './SkillDatabase';
 import { SpatialHashGrid } from './SpatialHashGrid';
+import { STORY_MISSIONS_200, validateStoryWorldConsistency } from './StoryMissionDatabase';
 import { TerrainSystem } from './terrain';
+import {
+  BOSS_PHYSICS_ENABLED,
+  ENGINE_TUNING_100,
+  getVfxIntensity,
+  HERO_EXTERNAL_FORCE_ENABLED,
+  HERO_KNOCKBACK_ENABLED,
+  HERO_RAGDOLL_ENABLED,
+  setVfxIntensity,
+} from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 import { VideoExportEngine } from './VideoExportEngine';
 import {
@@ -34,6 +51,7 @@ import {
   resolveCharacterVoiceSpec,
 } from './VoiceCatalog';
 import { VoiceSystem } from './VoiceSystem';
+import { WeaponManager } from './WeaponManager';
 
 export interface VerificationTestResult {
   id: number;
@@ -59,6 +77,9 @@ export interface VerificationContext {
   invasion: MonsterInvasionManager;
   legion: LegionSystem;
   crowd: CrowdInstancer;
+  mountSystem: MountSystem;
+  battlefield: InteractiveBattlefield;
+  weaponManager: WeaponManager;
   audioDirector: AudioDirector;
   voice: VoiceSystem;
   commentator: CommentatorSystem;
@@ -266,27 +287,29 @@ export async function runVerificationSuite(ctx: VerificationContext): Promise<Ve
     return `Budget Low=${lowBudget}, Cinematic=${cinBudget}, WaterRipple + GroundCrack + FoliageShock OK`;
   });
 
-  // 5. Boss & Monster Organic Mesh Audit (Zero BoxGeometry)
-  await runCheck(5, '05. Kiểm Định Mô Hình Hữu Cơ Boss & Quái (0 BoxGeometry)', () => {
+  // 5. Boss, Monster, Mount & Battlefield Organic Mesh Audit (Zero BoxGeometry)
+  await runCheck(5, '05. Kiểm Định Mô Hình Hữu Cơ Boss, Thú Cưỡi & Chiến Trường (0 BoxGeometry)', () => {
     const bossBoxes = countBoxGeometries(ctx.enemies.group);
     const invBoxes = countBoxGeometries(ctx.invasion.group);
     const legionBoxes = countBoxGeometries(ctx.legion.group);
     const crowdBoxes = countBoxGeometries(ctx.crowd.group);
-    const totalBoxes = bossBoxes + invBoxes + legionBoxes + crowdBoxes;
+    const mountBoxes = countBoxGeometries(ctx.mountSystem.group);
+    const bfBoxes = countBoxGeometries(ctx.battlefield.group);
+    const totalBoxes = bossBoxes + invBoxes + legionBoxes + crowdBoxes + mountBoxes + bfBoxes;
     if (totalBoxes > 0) {
       throw new Error(
-        `Phát hiện ${totalBoxes} BoxGeometry (Enemies=${bossBoxes}, Invasion=${invBoxes}, Legion=${legionBoxes}, Crowd=${crowdBoxes}).`,
+        `Phát hiện ${totalBoxes} BoxGeometry (Enemies=${bossBoxes}, Invasion=${invBoxes}, Legion=${legionBoxes}, Crowd=${crowdBoxes}, Mounts=${mountBoxes}, Battlefield=${bfBoxes}).`,
       );
     }
     const bossCount = ctx.enemies.enemies.filter((e) => e.kind === 'boss').length;
-    return `0 BoxGeometry trên toàn bộ ${bossCount} Boss, Quái Xâm Lăng, Quân Đoàn & CrowdInstancer`;
+    return `0 BoxGeometry trên ${bossCount} Boss, Quái Xâm Lăng, Quân Đoàn, CrowdInstancer, ${MOUNT_CATALOG_12.length} Thú Cưỡi & Chiến Trường Tương Tác`;
   });
 
-  // 6. Boss 21-Animation Curves
-  await runCheck(6, '06. 21 Trạng Thái Animation Boss & Khớp Hàm/Cánh/Đuôi', () => {
+  // 6. Boss 23-Animation Curves (including Knockdown & Get Up)
+  await runCheck(6, '06. 23 Trạng Thái Animation Boss (Gồm Ngã & Đứng Dậy)', () => {
     const curveKeys = Object.keys(BOSS_ANIM_CURVES) as BossAnimState[];
-    if (curveKeys.length < 21) {
-      throw new Error(`Thiếu curve animation Boss (${curveKeys.length}/21).`);
+    if (curveKeys.length < 23 || !BOSS_ANIM_CURVES.knockdown || !BOSS_ANIM_CURVES.get_up) {
+      throw new Error(`Thiếu curve animation Boss (${curveKeys.length}/23).`);
     }
     const boss = ctx.enemies.enemies.find((e) => e.kind === 'boss' && e.bossRig);
     if (boss && boss.bossRig) {
@@ -297,7 +320,7 @@ export async function runVerificationSuite(ctx: VerificationContext): Promise<Ve
       const bodyPitch = rig.bodyGroup.rotation.x;
       return `${curveKeys.length} state curves hợp lệ · BossRig roarJaw=${jawRoar.toFixed(2)}, slamPitch=${bodyPitch.toFixed(2)}`;
     }
-    return `${curveKeys.length} Boss animation curves đạt chuẩn`;
+    return `${curveKeys.length} Boss animation curves đạt chuẩn (gồm knockdown & get_up)`;
   });
 
   // 7. Massive Battle O(1) SpatialHashGrid & CrowdInstancer
@@ -340,7 +363,7 @@ export async function runVerificationSuite(ctx: VerificationContext): Promise<Ve
   });
 
   // 9. Boss Voice Archetypes & 9 Events
-  await runCheck(9, '09. Hệ Thống Giọng 100 Boss (6 Chủng Âm × 9 Sự Kiện)', () => {
+  await runCheck(9, '09. Hệ Thống Giọng 1.000 Boss (6 Chủng Âm × 9 Sự Kiện)', () => {
     const events: BossVoiceEvent[] = [
       'spawn',
       'detect',
@@ -410,16 +433,122 @@ export async function runVerificationSuite(ctx: VerificationContext): Promise<Ve
   });
 
   // 13. Full RPG Content Regression Check
-  await runCheck(13, '13. Bảo Toàn Nội Dung Gốc (15 Hệ, 5.000 Tướng, 100 Boss, 1.000 Kịch Bản)', () => {
+  await runCheck(13, '13. Bảo Toàn Nội Dung (15 Hệ, 5.000 Tướng, 1.000 Boss, 1.020+ Skill, 1.000 Kịch Bản × 200 NV)', () => {
     if (CLASS_DATABASE.length !== 15) throw new Error(`Sai số hệ phái: ${CLASS_DATABASE.length}`);
     if (CHARACTER_DATABASE.length !== 5000) throw new Error(`Sai số nhân vật: ${CHARACTER_DATABASE.length}`);
-    if (BOSS_DATABASE.length !== 100) throw new Error(`Sai số Boss: ${BOSS_DATABASE.length}`);
-    if (SKILLS_PER_CHARACTER < 220) throw new Error(`Thiếu kỹ năng: ${SKILLS_PER_CHARACTER}`);
+    if (BOSS_DATABASE.length !== 1000) throw new Error(`Sai số Boss: ${BOSS_DATABASE.length}`);
+    if (BOSS_DATABASE[0].maxHp < 1000000) throw new Error(`Boss HP chưa nhân 100x: ${BOSS_DATABASE[0].maxHp}`);
+    if (SKILLS_PER_CHARACTER < 1020) throw new Error(`Thiếu kỹ năng: ${SKILLS_PER_CHARACTER}`);
     if (MOVEMENT_SKILLS_200.length < 200) throw new Error(`Thiếu kỹ năng di chuyển: ${MOVEMENT_SKILLS_200.length}`);
     if (SCENARIO_DATABASE.length !== 1000) throw new Error(`Sai số kịch bản: ${SCENARIO_DATABASE.length}`);
+    const sampleMissions = getScenarioMissions(SCENARIO_DATABASE[0].id);
+    if (sampleMissions.length !== MISSIONS_PER_SCENARIO) {
+      throw new Error(`Thiếu chuỗi nhiệm vụ kịch bản: ${sampleMissions.length}/${MISSIONS_PER_SCENARIO}`);
+    }
     if (BATTLEFIELD_MAPS.length !== 10) throw new Error(`Sai số đại lục: ${BATTLEFIELD_MAPS.length}`);
     if (EVOLUTION_TIERS.length !== 7) throw new Error(`Sai số cấp tiến hóa: ${EVOLUTION_TIERS.length}`);
-    return `15 Hệ · 5.000 Tướng · 100 Boss · ${SKILLS_PER_CHARACTER} Skill · ${MOVEMENT_SKILLS_200.length} Di Chuyển · 1.000 Kịch Bản · 10 Đại Lục · 7 Cấp Tiến Hóa OK`;
+    return `15 Hệ · 5.000 Tướng · 1.000 Boss (HP 100x) · ${SKILLS_PER_CHARACTER} Skill · ${MOVEMENT_SKILLS_200.length} Di Chuyển · 1.000 Kịch Bản × ${MISSIONS_PER_SCENARIO} NV · 10 Đại Lục · 7 Cấp Tiến Hóa OK`;
+  });
+
+  // 14. Active Physics Parity (Boss + Hero Knockback, Ragdoll, Recovery)
+  await runCheck(14, '14. Vật Lý Va Chạm Boss & Tướng + Tái Giao Tranh (TEST 01–02)', () => {
+    if (
+      !BOSS_PHYSICS_ENABLED ||
+      !HERO_KNOCKBACK_ENABLED ||
+      !HERO_RAGDOLL_ENABLED ||
+      !HERO_EXTERNAL_FORCE_ENABLED ||
+      ENGINE_TUNING_100.heroesImmuneToHitPhysics
+    ) {
+      throw new Error('Cấu hình vật lý chiến đấu Boss/Tướng chưa kích hoạt đầy đủ.');
+    }
+    if (ZERO_RAGDOLL_POSE.pitch !== 0 || ZERO_RAGDOLL_POSE.roll !== 0 || ZERO_RAGDOLL_POSE.spineTwist !== 0) {
+      throw new Error('ZERO_RAGDOLL_POSE không ở trạng thái trung tính.');
+    }
+    return 'BOSS_PHYSICS=true · HERO_KNOCKBACK=true · HERO_RAGDOLL=true · HERO_EXTERNAL_FORCE=true OK';
+  });
+
+  // 15. 500 Unique Weapons (WEAPON_001..500), 12 Mounts, 20 Tactics, 10 Boss Skills & VFX Calibration
+  await runCheck(15, '15. 500 Vũ Khí (WEAPON_001..500), 12 Thú Cưỡi, 20 Chiến Thuật & 10 Skill Boss Mới', () => {
+    if (WEAPON_CATALOG.length !== 500) {
+      throw new Error(`Số lượng vũ khí phải là 500, hiện có ${WEAPON_CATALOG.length}.`);
+    }
+    const codeSet = new Set(WEAPON_CATALOG.map((w) => w.weaponCode));
+    if (codeSet.size !== 500 || !codeSet.has('WEAPON_001') || !codeSet.has('WEAPON_500')) {
+      throw new Error(`Mã vũ khí WEAPON_001..WEAPON_500 không đầy đủ (${codeSet.size}/500).`);
+    }
+    const groups = new Set(WEAPON_CATALOG.map((w) => w.weaponGroup));
+    if (groups.size !== 10) {
+      throw new Error(`Thiếu nhóm vũ khí A–J (${groups.size}/10).`);
+    }
+    if (MOUNT_CATALOG_12.length !== 12) {
+      throw new Error(`Thiếu thú cưỡi/phương tiện (${MOUNT_CATALOG_12.length}/12).`);
+    }
+    if (AI_TACTICS_20.length !== 20) {
+      throw new Error(`Thiếu chiến thuật AI (${AI_TACTICS_20.length}/20).`);
+    }
+    if (NEW_10_BOSS_SKILL_SPECS.length !== 10) {
+      throw new Error(`Thiếu 10 skill Boss mới (${NEW_10_BOSS_SKILL_SPECS.length}/10).`);
+    }
+    const prevVfx = getVfxIntensity();
+    const clampedHigh = setVfxIntensity(2.0);
+    setVfxIntensity(prevVfx);
+    if (clampedHigh > 1.25) {
+      throw new Error('Độ sáng VFX không được kẹp trần chống chói.');
+    }
+    const filteredH = ctx.weaponManager.filterWeapons({ group: 'H', flyingOnly: true }).length;
+    return `500/500 WEAPON_001..500 (${groups.size} nhóm A–J, ${filteredH} Phi Kiếm) · ${MOUNT_CATALOG_12.length} Thú/Xe · ${AI_TACTICS_20.length} Chiến Thuật · ${NEW_10_BOSS_SKILL_SPECS.length} Skill Boss Mới · VFX ${Math.round(prevVfx * 100)}% OK`;
+  });
+
+  // 16. 200 Story Missions, World Consistency, Superman 10 Skills & SaveSystem V2 Checksum
+  await runCheck(16, '16. 200 Nhiệm Vụ Cốt Truyện, World Consistency, 10 Skill Siêu Nhân & Save V2', () => {
+    const val = validateStoryWorldConsistency();
+    if (!val.valid || STORY_MISSIONS_200.length !== 200) {
+      throw new Error(`Lỗi đồng bộ Story/World: ${val.errors.join('; ')}`);
+    }
+    if (SUPERMAN_10_SKILLS.length !== 10) {
+      throw new Error(`Thiếu kỹ năng Siêu Nhân (${SUPERMAN_10_SKILLS.length}/10).`);
+    }
+    const defSave = createDefaultSaveState();
+    if (!verifySaveChecksum(defSave)) {
+      throw new Error('Checksum SaveSystem V2 không hợp lệ.');
+    }
+    const { checksum: _ignored, ...rest } = defSave;
+    if (computeSaveChecksum({ ...rest, gold: rest.gold + 999 }) === defSave.checksum) {
+      throw new Error('Checksum SaveSystem V2 không phát hiện sửa đổi.');
+    }
+    return `200/200 Story Missions (10 Chương) · 0 lỗi bản đồ/tọa độ · 10 Skill Siêu Nhân · SaveSystem V2 FNV-1a OK`;
+  });
+
+  // 17. 100 Active Heroes, 180s Boss Interval, 10-Skill Bosses & Head Hitbox Weak-Point
+  await runCheck(17, '17. 100 Tướng Chiến Đấu, 2 Boss Cách 180s, ≥8 Skill Boss & Hitbox Đầu', () => {
+    if (ctx.fighters.length !== 100) {
+      throw new Error(`Số lượng tướng thực tế phải là 100, hiện có ${ctx.fighters.length}.`);
+    }
+    const roleCounts: Record<string, number> = { duelist: 0, guardian: 0, boss_hunter: 0, objective: 0 };
+    for (const f of ctx.fighters) {
+      roleCounts[f.tacticalRole] = (roleCounts[f.tacticalRole] || 0) + 1;
+    }
+    if (roleCounts.duelist < 35 || roleCounts.guardian < 20 || roleCounts.boss_hunter < 15 || roleCounts.objective < 10) {
+      throw new Error(`Phân bổ vai trò chiến trường chưa cân bằng: ${JSON.stringify(roleCounts)}`);
+    }
+    const sched = ctx.enemies.getBossScheduleState();
+    const totalSchedSec = Math.round(sched.boss2CountdownSec + sched.matchElapsedSec);
+    if (!sched.boss2Spawned && totalSchedSec !== 180) {
+      throw new Error(`Lịch trình Boss #2 phải là 180s (3 phút), hiện là ${totalSchedSec}s.`);
+    }
+    for (const b of BOSS_DATABASE) {
+      if (b.skills.length < 8) {
+        throw new Error(`Boss ${b.id} chỉ có ${b.skills.length} skill (< 8).`);
+      }
+    }
+    const activeBoss = ctx.enemies.enemies.find((e) => e.kind === 'boss' && e.bossRig);
+    if (activeBoss?.bossRig) {
+      const hb = activeBoss.bossRig.getHitboxesWorld();
+      if (hb.head.pos.y <= hb.legs.pos.y || hb.head.pos.y <= hb.body.pos.y) {
+        throw new Error('Hitbox Đầu Boss không nằm cao hơn Thân/Chân.');
+      }
+    }
+    return `100/100 Tướng độc lập (${roleCounts.duelist}/${roleCounts.guardian}/${roleCounts.boss_hunter}/${roleCounts.objective}) · Boss #2 sau 180s · 1.000/1.000 Boss ≥8 skill · Head Hitbox OK`;
   });
 
   return {

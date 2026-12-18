@@ -1,8 +1,15 @@
 import * as THREE from 'three';
 import { BOSS_BY_ID } from './BossDatabase';
 import { EnemyManager } from './enemies';
+import { InteractiveBattlefield } from './InteractiveBattlefield';
 import { MonsterInvasionManager } from './MonsterInvasion';
-import { SCENARIO_BY_ID, ScenarioDefinition } from './ScenarioDatabase';
+import {
+  getScenarioMissions,
+  MISSIONS_PER_SCENARIO,
+  SCENARIO_BY_ID,
+  ScenarioDefinition,
+  ScenarioMissionStep,
+} from './ScenarioDatabase';
 import { TerrainSystem } from './terrain';
 import { VfxSystem } from './vfx';
 
@@ -30,6 +37,13 @@ export interface ScenarioHudSnapshot {
   twistLabel: string;
   completed: boolean;
   featuredBossName: string;
+  missionIndex: number;
+  missionsTotal: number;
+  missionTitle: string;
+  wallActive: boolean;
+  wallName: string;
+  wallHp: number;
+  wallMaxHp: number;
 }
 
 export interface BattleDirectorCallbacks {
@@ -42,6 +56,15 @@ export interface BattleDirectorCallbacks {
 export class BattleDirector {
   public readonly group = new THREE.Group();
   private activeScenario: ScenarioDefinition | null = null;
+  private activeMissions: ScenarioMissionStep[] = [];
+  private missionIndex = 1;
+  private bossSpawned = true;
+  private wallSnapshot: { active: boolean; name: string; hp: number; maxHp: number } = {
+    active: false,
+    name: '',
+    hp: 0,
+    maxHp: 0,
+  };
   private nodes: ScenarioObjectiveNode[] = [];
   private timeRemaining = 0;
   private totalDuration = 180;
@@ -66,6 +89,7 @@ export class BattleDirector {
     playerPos: THREE.Vector3,
     enemies: EnemyManager,
     invasion: MonsterInvasionManager,
+    battlefield: InteractiveBattlefield,
     callbacks: BattleDirectorCallbacks,
   ): ScenarioDefinition | null {
     const scenario = SCENARIO_BY_ID[scenarioId];
@@ -73,6 +97,8 @@ export class BattleDirector {
 
     this.clearNodes();
     this.activeScenario = scenario;
+    this.activeMissions = getScenarioMissions(scenario.id);
+    this.missionIndex = 1;
     this.totalDuration = scenario.durationSec;
     this.timeRemaining = scenario.durationSec;
     this.twistTriggered = false;
@@ -114,11 +140,21 @@ export class BattleDirector {
       this.spawnNode('escort-goal', 'Đàn Tế Đích', 'goal', cx, cz - 72, 0xfacc15);
     }
 
-    // Spawn featured Boss or wave monsters depending on scenario type
-    if (kind === 'slay_boss' || scenario.category === 'all_vs_boss' || scenario.category === 'alliance_betrayal') {
-      callbacks.onRequestBossSpawn(scenario.featuredBossId, cx, cz - 24);
+    // Wall-First Siege Rule: Spawn Fortress Wall FIRST and delay Boss spawn until Wall falls!
+    if (scenario.wallFirstSiege) {
+      const wall = battlefield.spawnScenarioFortressWall(cx, cz - 8, 220000);
+      this.bossSpawned = false;
+      this.wallSnapshot = { active: true, name: wall.nameVi, hp: wall.hp, maxHp: wall.maxHp };
+      callbacks.onToast?.('Tường Thành đã xuất hiện! Phá hủy Tường Thành để gọi Boss Huyền Thoại!');
     } else {
-      enemies.spawnLegendaryBoss(scenario.featuredBossId, cx, cz - 48, true);
+      battlefield.clearScenarioWalls();
+      this.bossSpawned = true;
+      this.wallSnapshot = { active: false, name: '', hp: 0, maxHp: 0 };
+      if (kind === 'slay_boss' || scenario.category === 'all_vs_boss' || scenario.category === 'alliance_betrayal') {
+        callbacks.onRequestBossSpawn(scenario.featuredBossId, cx, cz - 24);
+      } else {
+        enemies.spawnLegendaryBoss(scenario.featuredBossId, cx, cz - 48, true);
+      }
     }
     invasion.spawnWave();
 
@@ -186,7 +222,9 @@ export class BattleDirector {
   public stopScenario() {
     this.clearNodes();
     this.activeScenario = null;
+    this.activeMissions = [];
     this.completed = false;
+    this.wallSnapshot = { active: false, name: '', hp: 0, maxHp: 0 };
   }
 
   public update(
@@ -196,12 +234,27 @@ export class BattleDirector {
     isPlayerAttacking: boolean,
     enemies: EnemyManager,
     invasion: MonsterInvasionManager,
+    battlefield: InteractiveBattlefield,
     callbacks: BattleDirectorCallbacks,
   ) {
     const scn = this.activeScenario;
     if (!scn || this.completed) return;
 
     this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+
+    // Wall-First Siege gate check: Boss appears ONLY after Fortress Wall collapses!
+    const wall = battlefield.getScenarioWall();
+    if (wall && !wall.destroyed) {
+      this.wallSnapshot = { active: true, name: wall.nameVi, hp: Math.round(wall.hp), maxHp: wall.maxHp };
+    } else {
+      this.wallSnapshot = { active: false, name: '', hp: 0, maxHp: 0 };
+      if (!this.bossSpawned) {
+        this.bossSpawned = true;
+        const [cx, cz] = scn.terrain.center;
+        callbacks.onRequestBossSpawn(scn.featuredBossId, cx, cz - 26);
+        callbacks.onToast?.(`Tường Thành ĐÃ SỤP ĐỔ! ${scn.featuredBossName} chính thức xuất trận!`);
+      }
+    }
 
     // Animate 3D objective beacons
     for (let i = 0; i < this.nodes.length; i++) {
@@ -252,12 +305,14 @@ export class BattleDirector {
 
     // Compute overall scenario progress
     const kind = scn.objective.kind;
-    if (kind === 'slay_boss') {
+    if (!this.bossSpawned && wall && !wall.destroyed) {
+      this.progressPct = Math.round(((wall.maxHp - wall.hp) / Math.max(1, wall.maxHp)) * 25);
+    } else if (kind === 'slay_boss') {
       const boss = enemies.getActiveBoss() || enemies.enemies.find((e) => e.kind === 'boss');
       if (!boss || boss.state === 'dead') {
         this.progressPct = 100;
       } else {
-        this.progressPct = Math.round(((boss.maxHp - boss.hp) / Math.max(1, boss.maxHp)) * 100);
+        this.progressPct = Math.max(25, Math.round(25 + ((boss.maxHp - boss.hp) / Math.max(1, boss.maxHp)) * 75));
       }
     } else if (kind === 'hunt_waves') {
       this.waveCooldown -= dt;
@@ -276,6 +331,11 @@ export class BattleDirector {
       this.progressPct = Math.round(sum / this.nodes.length);
     }
 
+    this.missionIndex = Math.max(
+      1,
+      Math.min(MISSIONS_PER_SCENARIO, Math.ceil((Math.max(1, this.progressPct) / 100) * MISSIONS_PER_SCENARIO)),
+    );
+
     // Trigger Mid-Match Dynamic Twist Event once threshold passed
     if (!this.twistTriggered && this.progressPct >= scn.twistEvent.triggerAtPct) {
       this.twistTriggered = true;
@@ -293,12 +353,14 @@ export class BattleDirector {
 
     if (this.progressPct >= 100) {
       this.completed = true;
+      this.missionIndex = MISSIONS_PER_SCENARIO;
       callbacks.onScenarioComplete(scn);
     }
   }
 
   public getHudSnapshot(): ScenarioHudSnapshot | null {
     if (!this.activeScenario) return null;
+    const step = this.activeMissions[this.missionIndex - 1];
     return {
       active: true,
       id: this.activeScenario.id,
@@ -312,6 +374,13 @@ export class BattleDirector {
       twistLabel: this.activeScenario.twistEvent.labelVi,
       completed: this.completed,
       featuredBossName: this.activeScenario.featuredBossName,
+      missionIndex: this.missionIndex,
+      missionsTotal: MISSIONS_PER_SCENARIO,
+      missionTitle: step ? step.titleVi : `Nhiệm vụ ${this.missionIndex}/${MISSIONS_PER_SCENARIO}`,
+      wallActive: this.wallSnapshot.active,
+      wallName: this.wallSnapshot.name,
+      wallHp: this.wallSnapshot.hp,
+      wallMaxHp: this.wallSnapshot.maxHp,
     };
   }
 

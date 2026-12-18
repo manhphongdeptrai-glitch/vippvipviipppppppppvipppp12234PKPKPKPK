@@ -266,3 +266,38 @@ export const BOSS_AI_PROFILES: Record<BossAIArchetype, BossAIProfile> = {
     preferredPhase3Shift: 'Biến hình lần II: Cổ Thần Hỗn Mang thức tỉnh tối thượng',
   },
 };
+
+export interface AITacticSpec {
+  id: string;
+  index: number;
+  nameVi: string;
+  roleVi: string;
+  radialBias: number;
+  flankBias: number;
+  aerialBias: number;
+  sprintBias: number;
+}
+
+export const AI_TACTICS_20: AITacticSpec[] = [
+  { id: 'direct_pursuit', index: 1, nameVi: 'Truy Đuổi Trực Diện', roleVi: 'Tiên phong áp sát tốc độ tối đa', radialBias: 1.0, flankBias: 0.15, aerialBias: 0.2, sprintBias: 1.0 },
+  { id: 'encirclement_4dir', index: 2, nameVi: 'Bao Vây 4 Hướng', roleVi: 'Chia góc 90 độ khóa kín lối thoát mục tiêu', radialBias: 0.65, flankBias: 0.95, aerialBias: 0.25, sprintBias: 0.85 },
+  { id: 'intercept_cutoff', index: 3, nameVi: 'Đón Đầu Chặn Đường', roleVi: 'Dự đoán hướng chạy địch để cắt mặt', radialBias: 0.85, flankBias: 0.72, aerialBias: 0.3, sprintBias: 0.95 },
+  { id: 'rear_ambush', index: 4, nameVi: 'Đánh Úp Từ Phía Sau', roleVi: 'Vòng sau lưng tung đòn chí mạng', radialBias: 0.55, flankBias: 1.15, aerialBias: 0.45, sprintBias: 0.92 },
+  { id: 'canyon_ambush', index: 5, nameVi: 'Phục Kích Khe Núi', roleVi: 'Chờ tại điểm nghẽn và đồng loạt xuất kích', radialBias: 0.45, flankBias: 0.8, aerialBias: 0.35, sprintBias: 0.75 },
+  { id: 'highland_ambush', index: 6, nameVi: 'Phục Kích Từ Trên Cao', roleVi: 'Chiếm điểm cao hoặc đài bay để bổ nhào', radialBias: 0.7, flankBias: 0.4, aerialBias: 0.95, sprintBias: 0.82 },
+  { id: 'aerial_dive_pursuit', index: 7, nameVi: 'Lao Từ Trên Không Xuống', roleVi: 'Bay cao đuổi theo và giáng kích từ đỉnh đầu', radialBias: 0.92, flankBias: 0.3, aerialBias: 1.0, sprintBias: 1.0 },
+  { id: 'squad_pincer', index: 8, nameVi: 'Chia Nhóm Tấn Công', roleVi: 'Tách cánh trái/phải ép kẹp gọng kìm', radialBias: 0.68, flankBias: 0.9, aerialBias: 0.35, sprintBias: 0.88 },
+  { id: 'feigned_retreat', index: 9, nameVi: 'Rút Lui Giả Vờ Dẫn Dụ', roleVi: 'Giả thua kéo địch vào vùng phục kích hoặc bẫy', radialBias: -0.75, flankBias: 0.55, aerialBias: 0.2, sprintBias: 0.9 },
+  { id: 'counter_ambush', index: 10, nameVi: 'Phản Kích Bất Ngờ', roleVi: 'Quay đầu đột ngột phản đòn khi bị truy đuổi', radialBias: 0.95, flankBias: 0.65, aerialBias: 0.4, sprintBias: 0.95 },
+  { id: 'ally_rescue', index: 11, nameVi: 'Giải Vây Đồng Đội', roleVi: 'Lao tới bảo vệ tướng đồng minh còn ít máu', radialBias: 0.9, flankBias: 0.35, aerialBias: 0.5, sprintBias: 1.0 },
+  { id: 'leader_assassination', index: 12, nameVi: 'Ám Sát Thủ Lĩnh', roleVi: 'Xuyên qua tuyến đầu nhắm thẳng tướng chủ lực', radialBias: 1.05, flankBias: 0.75, aerialBias: 0.65, sprintBias: 1.0 },
+  { id: 'breakthrough_charge', index: 13, nameVi: 'Đột Phá Phá Vây', roleVi: 'Tăng tốc phá vỡ vòng vây dày đặc', radialBias: 1.15, flankBias: 0.25, aerialBias: 0.4, sprintBias: 1.0 },
+  { id: 'boss_pack_hunt', index: 14, nameVi: 'Tập Trung Săn Boss', roleVi: 'Hợp lực bao vây Boss khổng lồ đa góc độ', radialBias: 0.72, flankBias: 0.85, aerialBias: 0.55, sprintBias: 0.85 },
+  { id: 'mounted_cavalry_flank', index: 15, nameVi: 'Kỵ Binh Đột Kích Cánh', roleVi: 'Cưỡi chiến mã/thần thú đánh tạt sườn tốc độ cao', radialBias: 0.88, flankBias: 0.92, aerialBias: 0.45, sprintBias: 1.0 },
+  { id: 'zigzag_evasion', index: 16, nameVi: 'Chạy Zigzag Né Hỏa Lực', roleVi: 'Đổi hướng liên tục né tên bay và đòn Boss', radialBias: 0.62, flankBias: 1.05, aerialBias: 0.35, sprintBias: 0.95 },
+  { id: 'trap_breaker_assault', index: 17, nameVi: 'Phá Bẫy Mở Đường', roleVi: 'Phát hiện né bẫy và đánh vỡ bẫy địa hình', radialBias: 0.75, flankBias: 0.7, aerialBias: 0.4, sprintBias: 0.82 },
+  { id: 'flying_weapon_kite', index: 18, nameVi: 'Thả Phi Kiếm Bắn Tỉa', roleVi: 'Giữ khoảng cách thả phi kiếm bám đuổi liên tục', radialBias: 0.25, flankBias: 0.85, aerialBias: 0.78, sprintBias: 0.8 },
+  { id: 'siege_gate_breach', index: 19, nameVi: 'Công Phá Cổng & Cầu', roleVi: 'Đánh sập công trình phòng thủ và chiếm đài gác', radialBias: 0.95, flankBias: 0.4, aerialBias: 0.2, sprintBias: 0.85 },
+  { id: 'last_stand_counter', index: 20, nameVi: 'Cố Thủ Phản Đòn Chí Mạng', roleVi: 'Tạo lá chắn và tung tuyệt kỹ phản công khi bị ép', radialBias: 0.3, flankBias: 0.6, aerialBias: 0.3, sprintBias: 0.72 },
+];
+

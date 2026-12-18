@@ -360,21 +360,21 @@ const RAW_220_SPECS: RawSkillSpec[] = [
   // =========================================================================
   // F. TELEPORTATION & MOBILITY – 15 UNIQUE SKILLS (Slots 136..150)
   // =========================================================================
-  { slot: 136, name: 'Dimensional Rift', cat9: 'teleportation', element: 'void', rarity: 'epic', pattern: 'void_rift', animType: 'teleport', vfxType: 'portal', effect: 'teleport', dmg: 2.15, cd: 7.0, mp: 26, range: 16.5, radius: 4.6, castTime: 0.14, knock: 5.2, description: 'Xé rách khe nứt không gian dịch chuyển tới sau lưng địch.' },
-  { slot: 137, name: 'Phantom Dash', cat9: 'teleportation', element: 'wind', rarity: 'rare', pattern: 'crescent_slash', animType: 'slide', vfxType: 'void', effect: 'teleport', dmg: 1.85, cd: 5.8, mp: 20, range: 13.5, radius: 3.8, castTime: 0.12, knock: 4.4, description: 'Lướt ảnh thần tốc để lại chuỗi dư ảnh liên hoàn.' },
-  { slot: 138, name: 'Shadow Step', cat9: 'teleportation', element: 'void', rarity: 'rare', pattern: 'void_rift', animType: 'teleport', vfxType: 'void', effect: 'teleport', dmg: 1.75, cd: 6.0, mp: 22, range: 14.5, radius: 3.6, castTime: 0.12, knock: 3.6, description: 'Bước vào bóng tối và hiện ra ngay sát mục tiêu.' },
-  { slot: 139, name: 'Quantum Blink', cat9: 'teleportation', element: 'cosmic', rarity: 'epic', pattern: 'orbital_arcs', shader: 'holographic', animType: 'teleport', vfxType: 'portal', effect: 'teleport', dmg: 2.1, cd: 6.8, mp: 24, range: 17.0, radius: 4.4, castTime: 0.12, knock: 4.8, description: 'Dịch chuyển lượng tử để lại sóng nhiễu không gian.' },
-  { slot: 140, name: 'Celestial Portal', cat9: 'teleportation', element: 'holy', rarity: 'legendary', pattern: 'void_rift', animType: 'teleport', vfxType: 'holy', effect: 'teleport', dmg: 2.35, cd: 8.0, mp: 30, range: 18.0, radius: 5.2, castTime: 0.18, knock: 6.0, description: 'Cổng Thần Giới mở ra giáng tia sáng nơi điểm đến.' },
-  { slot: 141, name: 'Spatial Warp', cat9: 'teleportation', element: 'cosmic', rarity: 'epic', pattern: 'black_hole_devour', animType: 'teleport', vfxType: 'portal', effect: 'teleport', dmg: 2.25, cd: 7.5, mp: 28, range: 17.5, radius: 5.0, castTime: 0.16, knock: 5.8, description: 'Uốn cong không gian kéo kẻ thù về tâm dịch chuyển.' },
-  { slot: 142, name: 'Time Shift', cat9: 'teleportation', element: 'cosmic', rarity: 'legendary', pattern: 'time_crystal', animType: 'teleport', vfxType: 'portal', effect: 'teleport', dmg: 2.3, cd: 8.2, mp: 30, range: 16.0, radius: 5.0, castTime: 0.16, knock: 5.2, description: 'Dịch chuyển xuyên thời gian xóa bỏ trạng thái bất lợi.' },
-  { slot: 143, name: 'Lightning Flash Step', cat9: 'teleportation', element: 'lightning', rarity: 'epic', pattern: 'lightning_spear', animType: 'teleport', vfxType: 'lightning', effect: 'teleport', dmg: 2.2, cd: 6.4, mp: 24, range: 15.5, radius: 4.5, castTime: 0.12, knock: 5.0, description: 'Biến thành tia chớp xẹt qua đội hình đối phương.' },
-  { slot: 144, name: 'Crimson Flame Dash', cat9: 'teleportation', element: 'fire', rarity: 'rare', pattern: 'fire_tornado', animType: 'slide', vfxType: 'fire', effect: 'teleport', dmg: 2.0, cd: 6.0, mp: 22, range: 13.0, radius: 4.2, castTime: 0.12, knock: 5.2, description: 'Lao đi như sao chổi rực lửa để lại vệt cháy.' },
-  { slot: 145, name: 'Frost Mirror Blink', cat9: 'teleportation', element: 'ice', rarity: 'rare', pattern: 'time_crystal', animType: 'teleport', vfxType: 'ice', effect: 'teleport', dmg: 1.9, cd: 6.4, mp: 22, range: 14.0, radius: 4.2, castTime: 0.14, knock: 3.8, description: 'Vỡ thành gương băng tại chỗ cũ và tái tạo ở đích.' },
+  { slot: 136, name: 'Dimensional Gale Rush', cat9: 'teleportation', element: 'void', rarity: 'epic', pattern: 'crescent_slash', animType: 'slide', vfxType: 'void', effect: 'armorBreak', dmg: 2.15, cd: 7.0, mp: 26, range: 16.5, radius: 4.6, castTime: 0.14, knock: 5.2, description: 'Bứt tốc hư không lao thẳng tới sau sườn địch và chém phá giáp.' },
+  { slot: 137, name: 'Phantom Dash', cat9: 'teleportation', element: 'wind', rarity: 'rare', pattern: 'crescent_slash', animType: 'slide', vfxType: 'void', effect: 'slow', dmg: 1.85, cd: 5.8, mp: 20, range: 13.5, radius: 3.8, castTime: 0.12, knock: 4.4, description: 'Lướt ảnh thần tốc để lại chuỗi dư ảnh liên hoàn.' },
+  { slot: 138, name: 'Shadow Wing Step', cat9: 'teleportation', element: 'void', rarity: 'rare', pattern: 'crescent_slash', animType: 'slide', vfxType: 'void', effect: 'armorBreak', dmg: 1.75, cd: 6.0, mp: 22, range: 14.5, radius: 3.6, castTime: 0.12, knock: 3.6, description: 'Sải cánh bóng tối lướt vòng tạt sườn mục tiêu.' },
+  { slot: 139, name: 'Quantum Wing Blitz', cat9: 'teleportation', element: 'cosmic', rarity: 'epic', pattern: 'orbital_arcs', shader: 'holographic', animType: 'flyDive', vfxType: 'galaxy', effect: 'stun', dmg: 2.1, cd: 6.8, mp: 24, range: 17.0, radius: 4.4, castTime: 0.12, knock: 4.8, description: 'Sải cánh lượng tử lao vút để lại sóng quang phổ.' },
+  { slot: 140, name: 'Celestial Wing Charge', cat9: 'teleportation', element: 'holy', rarity: 'legendary', pattern: 'orbital_arcs', animType: 'flyDive', vfxType: 'holy', effect: 'armorBreak', dmg: 2.35, cd: 8.0, mp: 30, range: 18.0, radius: 5.2, castTime: 0.18, knock: 6.0, description: 'Thiên Dực xung kích giáng tia thánh quang nơi điểm chạm.' },
+  { slot: 141, name: 'Gravity Vortex Pull', cat9: 'teleportation', element: 'cosmic', rarity: 'epic', pattern: 'black_hole_devour', animType: 'vortex', vfxType: 'void', effect: 'slow', dmg: 2.25, cd: 7.5, mp: 28, range: 17.5, radius: 5.0, castTime: 0.16, knock: 5.8, description: 'Xoáy trọng lực hút kẻ thù về phía đường lao kích.' },
+  { slot: 142, name: 'Chrono Wing Surge', cat9: 'teleportation', element: 'cosmic', rarity: 'legendary', pattern: 'time_crystal', animType: 'slide', vfxType: 'galaxy', effect: 'slow', dmg: 2.3, cd: 8.2, mp: 30, range: 16.0, radius: 5.0, castTime: 0.16, knock: 5.2, description: 'Gia tốc dòng khí thời gian lao vút càn quét đội hình địch.' },
+  { slot: 143, name: 'Lightning Flash Step', cat9: 'teleportation', element: 'lightning', rarity: 'epic', pattern: 'lightning_spear', animType: 'slide', vfxType: 'lightning', effect: 'stun', dmg: 2.2, cd: 6.4, mp: 24, range: 15.5, radius: 4.5, castTime: 0.12, knock: 5.0, description: 'Biến thành tia chớp lướt xẹt qua đội hình đối phương.' },
+  { slot: 144, name: 'Crimson Flame Dash', cat9: 'teleportation', element: 'fire', rarity: 'rare', pattern: 'fire_tornado', animType: 'slide', vfxType: 'fire', effect: 'armorBreak', dmg: 2.0, cd: 6.0, mp: 22, range: 13.0, radius: 4.2, castTime: 0.12, knock: 5.2, description: 'Lao đi như sao chổi rực lửa để lại vệt cháy.' },
+  { slot: 145, name: 'Frost Wing Glide', cat9: 'teleportation', element: 'ice', rarity: 'rare', pattern: 'time_crystal', animType: 'slide', vfxType: 'ice', effect: 'slow', dmg: 1.9, cd: 6.4, mp: 22, range: 14.0, radius: 4.2, castTime: 0.14, knock: 3.8, description: 'Lướt trên dải băng sương tốc độ cao đóng băng đối thủ.' },
   { slot: 146, name: 'Dragon Soar Leap', cat9: 'teleportation', element: 'dragon', rarity: 'epic', pattern: 'dragon_breath', animType: 'flyDive', vfxType: 'dragon', effect: 'airborne', dmg: 2.4, cd: 7.4, mp: 28, range: 13.5, radius: 5.2, castTime: 0.36, knock: 7.2, description: 'Đạp long khí bay vút lên trời rồi lao xuống địch.' },
-  { slot: 147, name: 'Invisible Veil Ambush', cat9: 'teleportation', element: 'void', rarity: 'epic', pattern: 'void_rift', animType: 'slide', vfxType: 'void', effect: 'stealth', dmg: 1.6, cd: 8.5, mp: 24, range: 11.0, radius: 3.6, castTime: 0.12, knock: 2.4, description: 'Tàng hình ẩn sát biến mất khỏi tầm ngắm kẻ thù.' },
-  { slot: 148, name: 'Windwalker Gale Rush', cat9: 'teleportation', element: 'wind', rarity: 'rare', pattern: 'crescent_slash', animType: 'slide', vfxType: 'tornado', effect: 'teleport', dmg: 1.95, cd: 5.8, mp: 20, range: 14.0, radius: 4.0, castTime: 0.12, knock: 4.8, description: 'Đạp cuồng phong lướt nhanh xuyên qua hàng ngũ địch.' },
-  { slot: 149, name: 'Starlight Teleport Strike', cat9: 'teleportation', element: 'cosmic', rarity: 'legendary', pattern: 'orbital_arcs', animType: 'teleport', vfxType: 'galaxy', effect: 'teleport', dmg: 2.5, cd: 7.8, mp: 30, range: 17.5, radius: 5.0, castTime: 0.16, knock: 5.8, description: 'Chớp ánh sao tức thời giáng đòn từ không gian.' },
-  { slot: 150, name: 'Voidwalker Infinite Blink', cat9: 'teleportation', element: 'void', rarity: 'mythic', pattern: 'void_rift', shader: 'black_hole', animType: 'teleport', vfxType: 'portal', effect: 'teleport', dmg: 2.65, cd: 7.2, mp: 32, range: 18.5, radius: 5.6, castTime: 0.14, knock: 6.4, description: 'Vô Cực Thuấn Di xuyên qua mọi chướng ngại vật.' },
+  { slot: 147, name: 'Invisible Veil Ambush', cat9: 'teleportation', element: 'void', rarity: 'epic', pattern: 'void_rift', animType: 'slide', vfxType: 'void', effect: 'stealth', dmg: 1.6, cd: 8.5, mp: 24, range: 11.0, radius: 3.6, castTime: 0.12, knock: 2.4, description: 'Tàng hình ẩn sát giảm phát hiện trong lúc bứt tốc.' },
+  { slot: 148, name: 'Windwalker Gale Rush', cat9: 'teleportation', element: 'wind', rarity: 'rare', pattern: 'crescent_slash', animType: 'slide', vfxType: 'tornado', effect: 'airborne', dmg: 1.95, cd: 5.8, mp: 20, range: 14.0, radius: 4.0, castTime: 0.12, knock: 4.8, description: 'Đạp cuồng phong lướt nhanh qua hàng ngũ địch.' },
+  { slot: 149, name: 'Starlight Wing Strike', cat9: 'teleportation', element: 'cosmic', rarity: 'legendary', pattern: 'orbital_arcs', animType: 'flyDive', vfxType: 'galaxy', effect: 'stun', dmg: 2.5, cd: 7.8, mp: 30, range: 17.5, radius: 5.0, castTime: 0.16, knock: 5.8, description: 'Vỗ cánh ánh sao lao vút giáng đòn từ không trung.' },
+  { slot: 150, name: 'Voidwalker Winged Blitz', cat9: 'teleportation', element: 'void', rarity: 'mythic', pattern: 'orbital_arcs', shader: 'black_hole', animType: 'flyDive', vfxType: 'void', effect: 'armorBreak', dmg: 2.65, cd: 7.2, mp: 32, range: 18.5, radius: 5.6, castTime: 0.14, knock: 6.4, description: 'Vô Cực Đột Kích sải cánh xé gió càn lướt đội hình địch.' },
 
   // =========================================================================
   // G. ULTIMATE (9-STAGE CINEMATIC SEQUENCE) – 30 UNIQUE SKILLS (Slots 151..180)
@@ -456,16 +456,136 @@ const RAW_220_SPECS: RawSkillSpec[] = [
   { slot: 217, name: 'Dragon Roar Intimidation', cat9: 'cc_support', element: 'dragon', rarity: 'epic', pattern: 'dragon_breath', animType: 'cast', vfxType: 'dragon', effect: 'stun', dmg: 2.2, cd: 9.8, mp: 36, range: 10.5, radius: 7.6, castTime: 0.26, knock: 7.6, description: 'Tiếng gầm Chân Long làm khiếp sợ và choáng diện rộng.' },
   { slot: 218, name: 'Astral Stasis Field', cat9: 'cc_support', element: 'cosmic', rarity: 'legendary', pattern: 'time_crystal', animType: 'cast', vfxType: 'galaxy', effect: 'timeFreeze', dmg: 2.4, cd: 12.8, mp: 46, range: 12.0, radius: 8.6, castTime: 0.28, knock: 1.5, description: 'Trường ngưng đọng tinh tú khóa chặt mọi kẻ thù.' },
   { slot: 219, name: 'Sanctuary of Dawn', cat9: 'cc_support', element: 'holy', rarity: 'legendary', pattern: 'energy_dome', animType: 'cast', vfxType: 'holy', effect: 'shield', dmg: 1.8, cd: 11.5, mp: 40, range: 10.0, radius: 7.8, castTime: 0.26, knock: 5.5, description: 'Thánh Điện Bình Minh bảo hộ và hồi phục liên tục.' },
-  { slot: 220, name: 'Sovereign Gravity Domain', cat9: 'cc_support', element: 'cosmic', rarity: 'mythic', pattern: 'black_hole_devour', shader: 'holographic', animType: 'cast', vfxType: 'galaxy', effect: 'reverseGravity', dmg: 2.85, cd: 13.0, mp: 50, range: 12.5, radius: 9.0, castTime: 0.34, knock: 6.5, description: 'Lãnh Địa Trọng Lực Chí Tôn khống chế tuyệt đối chiến trường.' },
+  { slot: 220, name: 'Sovereign Gravity Domain', cat9: 'cc_support', element: 'cosmic', rarity: 'mythic', pattern: 'black_hole_devour', shader: 'holographic', animType: 'cast', vfxType: 'galaxy', effect: 'reverseGravity', dmg: 2.85, cd: 13.0, mp: 50, range: 16.5, radius: 9.0, castTime: 0.34, knock: 6.5, description: 'Lãnh Địa Trọng Lực Chí Tôn khống chế tuyệt đối chiến trường.' },
 ];
+
+const RANGED_CHUONG_ELEMENTS: SkillElement[] = [
+  'fire', 'ice', 'lightning', 'void', 'holy', 'dragon', 'wind', 'earth', 'water', 'cosmic', 'qi', 'light', 'shadow',
+];
+const RANGED_CHUONG_PREFIXES = [
+  'Chưởng Khí Phá Không',
+  'Sóng Kiếm Hoành Thiên',
+  'Long Hồn Xung Kích',
+  'Thiên Lôi Pháo Kích',
+  'Băng Phách Lưu Quang',
+  'Hỏa Diễm Cuồng Ba',
+  'Hư Không Xuyên Phá',
+  'Thánh Quang Xạ Tuyến',
+  'Tinh Hà Chưởng Pháp',
+  'Thanh Phong Đoạn Nhai',
+  'Thủy Long Xuyên Tâm',
+  'Hỗn Nguyên Đại Chưởng',
+  'Ma Quang Xuyên Tĩnh',
+  'Cửu Thiên Khí Ba',
+  'Diệt Thế Quang Cầu',
+  'Linh Lực Pháo Đạn',
+];
+const RANGED_CHUONG_SUFFIXES = [
+  'Tầm Xa',
+  'Xuyên Vân',
+  'Đoạn Sơn',
+  'Liên Hoàn',
+  'Truy Kích',
+  'Phá Giáp',
+  'Bạo Nổ',
+  'Vô Cực',
+];
+const RANGED_PATTERNS: SkillArchetypeVfxPattern[] = [
+  'plasma_beam',
+  'lightning_spear',
+  'crescent_slash',
+  'dragon_breath',
+  'fire_tornado',
+  'ice_storm',
+  'cosmic_explosion',
+  'orbital_arcs',
+  'void_rift',
+  'qi_meridian',
+];
+const RANGED_VFX_TYPES: LegacySkillVfxType[] = [
+  'beam',
+  'lightning',
+  'slash',
+  'dragon',
+  'fire',
+  'ice',
+  'galaxy',
+  'holy',
+  'void',
+  'water',
+];
+const RANGED_EFFECTS: LegacySkillEffectType[] = [
+  'none',
+  'armorBreak',
+  'stun',
+  'slow',
+  'airborne',
+  'lifesteal',
+];
+
+function buildRanged800Expansion(): RawSkillSpec[] {
+  const out: RawSkillSpec[] = [];
+  for (let i = 0; i < 800; i++) {
+    const slot = 221 + i;
+    const el = RANGED_CHUONG_ELEMENTS[i % RANGED_CHUONG_ELEMENTS.length];
+    const pName = RANGED_CHUONG_PREFIXES[i % RANGED_CHUONG_PREFIXES.length];
+    const sName = RANGED_CHUONG_SUFFIXES[Math.floor(i / RANGED_CHUONG_PREFIXES.length) % RANGED_CHUONG_SUFFIXES.length];
+    const tier = Math.floor(i / (RANGED_CHUONG_PREFIXES.length * RANGED_CHUONG_SUFFIXES.length)) + 1;
+    const patIdx = (i + tier) % RANGED_PATTERNS.length;
+    const catCycle = i % 10;
+    const cat9: SkillCategory9 =
+      catCycle === 9
+        ? 'ultimate'
+        : catCycle === 7
+          ? 'cc_support'
+          : catCycle === 5
+            ? 'internal_energy'
+            : catCycle % 2 === 0
+              ? 'aoe'
+              : 'single_target';
+    const rarity: SkillRarity =
+      i % 25 === 0 ? 'mythic' : i % 10 === 0 ? 'legendary' : i % 4 === 0 ? 'epic' : 'rare';
+
+    const range = Number((13.5 + (i % 9) * 1.1).toFixed(1)); // 13.5m .. 22.3m forward ranged chưởng!
+    const projSpeed = 28 + (i % 7) * 2.4;
+    const dmg = Number((1.75 + (i % 8) * 0.22 + (cat9 === 'ultimate' ? 1.4 : 0)).toFixed(2));
+    const cd = Number((2.2 + (i % 6) * 0.55 + (cat9 === 'ultimate' ? 4.0 : 0)).toFixed(1));
+
+    out.push({
+      slot,
+      name: `${pName} · ${sName} Tầng ${tier}`,
+      cat9,
+      element: el,
+      rarity,
+      pattern: RANGED_PATTERNS[patIdx],
+      animType: 'ranged',
+      vfxType: RANGED_VFX_TYPES[patIdx],
+      effect: RANGED_EFFECTS[i % RANGED_EFFECTS.length],
+      dmg,
+      cd,
+      mp: 14 + (i % 6) * 4,
+      range,
+      radius: 3.4 + (i % 4) * 0.9,
+      castTime: 0.16,
+      knock: 4.5 + (i % 5) * 1.1,
+      projSpeed,
+      multiHit: i % 3 === 0,
+      cameraHint: cat9 === 'ultimate' ? 'ultimate' : i % 12 === 0 ? 'skill' : 'none',
+      description: `Phóng chưởng lực ${el} tầm xa ${range}m về phía trước, xuyên phá mục tiêu & Boss trên không lẫn mặt đất.`,
+    });
+  }
+  return out;
+}
 
 let catalogInitialized = false;
 
 export function ensureSkillCatalog220(): SkillDefinition[] {
   if (!catalogInitialized) {
     catalogInitialized = true;
-    const defs = RAW_220_SPECS.map(makeSkillDef);
+    const fullSpecs = [...RAW_220_SPECS, ...buildRanged800Expansion()];
+    const defs = fullSpecs.map(makeSkillDef);
     SkillRegistry.registerBatch(defs);
   }
   return SkillRegistry.getAll();
 }
+

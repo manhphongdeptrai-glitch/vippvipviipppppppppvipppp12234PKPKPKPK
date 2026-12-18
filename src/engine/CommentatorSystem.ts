@@ -244,17 +244,58 @@ export class CommentatorSystem {
     return line;
   }
 
+  private resolveVietnameseVoice(): SpeechSynthesisVoice | null {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices || voices.length === 0) return null;
+    return (
+      voices.find((v) => v.lang.toLowerCase().startsWith('vi')) ||
+      voices.find((v) => v.lang.toLowerCase().includes('vn')) ||
+      null
+    );
+  }
+
   private speakBroadcastAudio(line: CommentatorLine) {
-    if (!this.director || this.director.isMuted()) return;
+    if (this.director?.isMuted()) return;
     const gender = line.role === 'main' ? this.settings.mainGender : this.settings.coHostGender;
 
     // Gentle sidechain ducking on background music while commentator speaks
-    this.director.mixer.triggerDucking(0.48, 1.8);
+    this.director?.mixer.triggerDucking(0.45, 2.2);
 
-    const route = this.director.mixer.allocateRoute('dialogue', 2.2, {
-      priority: 10,
+    // 1. Real audible Vietnamese SpeechSynthesis broadcast
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        const synth = window.speechSynthesis;
+        if (line.role === 'main') {
+          synth.cancel();
+        }
+        const utter = new SpeechSynthesisUtterance(line.text);
+        const viVoice = this.resolveVietnameseVoice();
+        if (viVoice) {
+          utter.voice = viVoice;
+          utter.lang = viVoice.lang || 'vi-VN';
+        } else {
+          utter.lang = 'vi-VN';
+        }
+        utter.pitch = gender === 'female' ? 1.16 : 0.94;
+        utter.rate =
+          this.settings.style === 'esports' ? 1.08 : this.settings.style === 'epic' ? 0.95 : 1.02;
+        const masterScale = this.director
+          ? Math.max(0.35, this.director.mixer.settings.masterVolume)
+          : 1.0;
+        utter.volume = Math.max(0.2, Math.min(1.0, this.settings.volume * masterScale));
+        synth.speak(utter);
+      } catch {
+        // Ignore TTS restrictions if browser blocks autoplay before user gesture
+      }
+    }
+
+    // 2. Subtle WebAudio dialogue track cue for export stream sync
+    if (!this.director) return;
+    const route = this.director.mixer.allocateRoute('dialogue', 1.6, {
+      priority: 9,
       bypassCulling: true,
-      reverbSend: 0.08,
+      reverbSend: 0.06,
     });
     if (!route) return;
 
@@ -270,7 +311,7 @@ export class CommentatorSystem {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.05, Math.min(1.0, this.settings.volume)) * 0.45, now);
+    g.gain.setValueAtTime(Math.max(0.02, Math.min(1.0, this.settings.volume)) * 0.14, now);
     src.connect(g).connect(input);
     src.start(now);
   }

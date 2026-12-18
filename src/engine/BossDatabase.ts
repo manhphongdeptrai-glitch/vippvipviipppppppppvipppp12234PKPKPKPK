@@ -74,7 +74,26 @@ export interface BossPhaseConfig {
 export interface BossSkillMove {
   id: string;
   nameVi: string;
-  kind: 'cleave' | 'slam' | 'volley' | 'lightning' | 'breath_cone' | 'freeze_field' | 'clone_summon' | 'void_ambush' | 'chaos_meteor';
+  kind:
+    | 'cleave'
+    | 'slam'
+    | 'volley'
+    | 'lightning'
+    | 'breath_cone'
+    | 'freeze_field'
+    | 'clone_summon'
+    | 'void_ambush'
+    | 'chaos_meteor'
+    | 'meteor_barrage'
+    | 'void_vortex_pull'
+    | 'earth_shatter_wave'
+    | 'chain_prison'
+    | 'orbital_laser'
+    | 'titan_charge'
+    | 'frost_nova_ring'
+    | 'blood_frenzy_roar'
+    | 'sky_sword_rain'
+    | 'shadow_eclipse_bind';
   damageMult: number;
   radius: number;
   windupSec: number;
@@ -82,9 +101,29 @@ export interface BossSkillMove {
   colorHex: number;
 }
 
+export const NEW_10_BOSS_SKILL_SPECS: Array<{
+  kind: BossSkillMove['kind'];
+  nameVi: string;
+  damageMult: number;
+  radius: number;
+  windupSec: number;
+  cooldownSec: number;
+}> = [
+  { kind: 'meteor_barrage', nameVi: 'Mưa Thiên Thạch Liên Hoàn', damageMult: 1.58, radius: 11.5, windupSec: 0.9, cooldownSec: 6.2 },
+  { kind: 'void_vortex_pull', nameVi: 'Xoáy Hấp Lực Hư Không', damageMult: 1.46, radius: 13.0, windupSec: 0.85, cooldownSec: 5.8 },
+  { kind: 'earth_shatter_wave', nameVi: 'Sóng Nứt Địa Chấn', damageMult: 1.52, radius: 14.0, windupSec: 0.8, cooldownSec: 5.4 },
+  { kind: 'chain_prison', nameVi: 'Xiềng Xích Giam Cầm', damageMult: 1.38, radius: 10.5, windupSec: 0.72, cooldownSec: 5.6 },
+  { kind: 'orbital_laser', nameVi: 'Pháo Quỹ Đạo Thiên Phạt', damageMult: 1.78, radius: 9.5, windupSec: 1.0, cooldownSec: 6.6 },
+  { kind: 'titan_charge', nameVi: 'Bạo Xung Nghiền Nát', damageMult: 1.62, radius: 8.5, windupSec: 0.65, cooldownSec: 4.8 },
+  { kind: 'frost_nova_ring', nameVi: 'Vòng Băng Cực Hàn', damageMult: 1.44, radius: 13.5, windupSec: 0.82, cooldownSec: 5.6 },
+  { kind: 'blood_frenzy_roar', nameVi: 'Huyết Nộ Gầm Vang', damageMult: 1.48, radius: 14.5, windupSec: 0.75, cooldownSec: 6.0 },
+  { kind: 'sky_sword_rain', nameVi: 'Vạn Kiếm Thần Phạt', damageMult: 1.68, radius: 12.0, windupSec: 0.88, cooldownSec: 6.0 },
+  { kind: 'shadow_eclipse_bind', nameVi: 'Nhật Thực Ám Giới', damageMult: 1.56, radius: 12.5, windupSec: 0.84, cooldownSec: 5.9 },
+];
+
 export interface BossDefinition {
   id: string;
-  index: number; // 1..100
+  index: number; // 1..1000
   name: string;
   title: string;
   category: BossCategory;
@@ -3388,68 +3427,147 @@ const RAW_100_BOSS_SEEDS: BossSeedEntry[] = [
   },
 ];
 
-function build100Bosses(): BossDefinition[] {
-  return RAW_100_BOSS_SEEDS.map((seed, idx) => {
+const BOSS_WEAPONS_LIST = [
+  'energy_greatsword',
+  'crimson_cleaver',
+  'abyssal_scythe',
+  'astral_trident',
+  'orbital_cannon',
+  'rune_pillar',
+] as const;
+
+const BOSS_VARIANT_PREFIXES = [
+  'Nguyên Thủy',
+  'Thái Cổ',
+  'Hỗn Độn',
+  'Diệt Thế',
+  'Cửu U',
+  'Vô Cực',
+  'Thần Ma',
+  'Thiên Tai',
+  'Bất Diệt',
+  'Chí Tôn',
+];
+
+const BOSS_TIER_TITLES = [
+  'Ác Thần Giáng Lâm',
+  'Vua Hủy Diệt',
+  'Chúa Tể Thâm Uyên',
+  'Bá Chủ Cửu Giới',
+  'Hủy Diệt Giả Vĩnh Hằng',
+  'Thần Thú Khai Thiên',
+  'Đế Vương Bóng Đêm',
+  'Hộ Vệ Cổ Thần',
+  'Ma Tôn Vô Thượng',
+  'Hoàng Đế Tận Thế',
+];
+
+function shiftHexColor(hex: string, hueSteps: number): string {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  if (Number.isNaN(n)) return hex;
+  let r = (n >> 16) & 255;
+  let g = (n >> 8) & 255;
+  let b = n & 255;
+  const shift = (hueSteps * 29) % 72 - 36;
+  r = Math.max(24, Math.min(255, r + shift));
+  g = Math.max(24, Math.min(255, g + ((hueSteps * 17) % 54 - 27)));
+  b = Math.max(24, Math.min(255, b + ((hueSteps * 41) % 64 - 32)));
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+}
+
+function build1000Bosses(): BossDefinition[] {
+  const result: BossDefinition[] = [];
+  const baseCount = RAW_100_BOSS_SEEDS.length;
+
+  for (let idx = 0; idx < 1000; idx++) {
+    const seed = RAW_100_BOSS_SEEDS[idx % baseCount];
+    const tier = Math.floor(idx / baseCount); // 0..9
     const num = idx + 1;
-    const id = `boss-${String(num).padStart(3, '0')}`;
-    const hp = Math.round(seed.hpBase * (1 + (idx % 5) * 0.03));
-    const atk = Math.round(seed.atkBase * (1 + (idx % 4) * 0.025));
-    const def = Math.round(seed.defBase * (1 + (idx % 3) * 0.03));
-    const colorNum = parseInt(seed.colors[2].replace('#', ''), 16) || 0xff5722;
+    const id = `boss-${String(num).padStart(4, '0')}`.replace('boss-0', 'boss-');
+    // Keep boss-001..boss-099 3-digit format, and boss-100..boss-1000 3-4 digit format
+    const normalizedId = num < 1000 ? `boss-${String(num).padStart(3, '0')}` : `boss-${num}`;
 
-    const torsoVariance = 0.92 + ((idx * 7) % 19) * 0.012;
-    const limbVariance = 0.94 + ((idx * 11) % 15) * 0.011;
+    const tierScale = 1 + tier * 0.24 + (idx % 7) * 0.03;
+    // 100x Boss HP multiplier + towering giant size & fast movement
+    const hp = Math.round(seed.hpBase * 100 * tierScale);
+    const atk = Math.round(seed.atkBase * 3.8 * (1 + tier * 0.14 + (idx % 4) * 0.03));
+    const def = Math.round(seed.defBase * (1 + tier * 0.08));
+    const speed = Number(Math.max(10.8, seed.speedBase * 1.65 + tier * 0.25).toFixed(1));
 
-    return {
-      id,
+    const c0 = tier === 0 ? seed.colors[0] : shiftHexColor(seed.colors[0], idx);
+    const c1 = tier === 0 ? seed.colors[1] : shiftHexColor(seed.colors[1], idx + 3);
+    const c2 = tier === 0 ? seed.colors[2] : shiftHexColor(seed.colors[2], idx + 5);
+    const colorNum = parseInt(c2.replace('#', ''), 16) || 0xff5722;
+
+    const torsoVariance = 0.94 + ((idx * 7) % 19) * 0.012;
+    const limbVariance = 0.96 + ((idx * 11) % 15) * 0.011;
+
+    // Zero tiny bosses: every Boss is 16m..44m towering monster with a massive weapon
+    const heightMeters = Number(Math.min(44, Math.max(16.0, seed.heightMeters * 1.45 + tier * 1.15)).toFixed(1));
+    const widthMeters = Number(Math.min(26, Math.max(8.5, seed.widthMeters * 1.35 + tier * 0.6)).toFixed(1));
+    const weightTons = Math.round(Math.max(48, seed.weightTons * 1.8 + tier * 24));
+
+    const weaponRig =
+      seed.weaponRig === 'none' || seed.weaponRig === 'chaos_orbitals'
+        ? BOSS_WEAPONS_LIST[idx % BOSS_WEAPONS_LIST.length]
+        : tier === 0
+          ? seed.weaponRig
+          : BOSS_WEAPONS_LIST[(idx + tier) % BOSS_WEAPONS_LIST.length];
+
+    const variantName = tier === 0 ? seed.name : `${BOSS_VARIANT_PREFIXES[tier]} ${seed.name}`;
+    const variantTitle = tier === 0 ? seed.title : `${BOSS_TIER_TITLES[(idx + tier) % BOSS_TIER_TITLES.length]} · Cấp ${tier + 1}`;
+
+    result.push({
+      id: normalizedId,
       index: num,
-      name: seed.name,
-      title: seed.title,
+      name: variantName,
+      title: variantTitle,
       category: seed.category,
       element: seed.element,
-      isMandatoryFlagship: Boolean(seed.isMandatoryFlagship),
-      loreVi: seed.loreVi,
+      isMandatoryFlagship: Boolean(seed.isMandatoryFlagship && tier === 0) || num % 50 === 0,
+      loreVi: tier === 0 ? seed.loreVi : `${seed.loreVi} (Biến thể Đại Quái Vật Khổng Lồ tầng ${tier + 1} · Hạng ${num}/1000).`,
       maxHp: hp,
       attackDamage: atk,
       defense: def,
-      moveSpeed: seed.speedBase,
-      attackRange: seed.rangeBase,
-      aggroRange: Math.max(58, seed.rangeBase * 5 + 24),
-      intelligence: seed.intel,
-      xpReward: Math.round(550 + num * 12),
-      goldReward: Math.round(350 + num * 9),
-      primaryColor: seed.colors[0],
-      secondaryColor: seed.colors[1],
-      coreColor: seed.colors[2],
+      moveSpeed: speed,
+      attackRange: Math.max(7.5, seed.rangeBase * 1.45),
+      aggroRange: Math.max(78, seed.rangeBase * 5.5 + 32),
+      intelligence: Math.min(100, seed.intel + tier * 2),
+      xpReward: Math.round(5500 + num * 48),
+      goldReward: Math.round(3500 + num * 32),
+      primaryColor: c0,
+      secondaryColor: c1,
+      coreColor: c2,
       aiArchetype: seed.aiArchetype,
       anatomy: {
         archetype: seed.archetype,
-        heightMeters: seed.heightMeters,
-        widthMeters: seed.widthMeters,
-        weightTons: seed.weightTons,
+        heightMeters,
+        widthMeters,
+        weightTons,
         torsoRatio: [
-          Number((torsoVariance).toFixed(2)),
-          Number((1.0 + ((idx % 5) - 2) * 0.04).toFixed(2)),
-          Number((0.92 + ((idx % 4) * 0.05)).toFixed(2)),
+          Number(torsoVariance.toFixed(2)),
+          Number((1.02 + ((idx % 5) - 2) * 0.04).toFixed(2)),
+          Number((0.94 + (idx % 4) * 0.05).toFixed(2)),
         ],
-        limbRatio: [Number(limbVariance.toFixed(2)), Number((1.0 + ((idx % 3) - 1) * 0.05).toFixed(2))],
+        limbRatio: [Number(limbVariance.toFixed(2)), Number((1.02 + ((idx % 3) - 1) * 0.05).toFixed(2))],
         headCount: seed.headCount,
         wingCount: seed.wingCount,
         tailCount: seed.tailCount,
         legCount: seed.legCount,
         segmentCount: seed.segmentCount,
         hornStyle: seed.hornStyle,
-        weaponRig: seed.weaponRig,
+        weaponRig,
         dorsalSpikes: seed.dorsalSpikes,
         floatingOrbs: seed.floatingOrbs,
-        meshSignature: `${seed.archetype}_H${seed.headCount}_W${seed.wingCount}_T${seed.tailCount}_L${seed.legCount}_S${seed.segmentCount}_${seed.weaponRig}_${seed.hornStyle}_${id}`,
+        meshSignature: `${seed.archetype}_H${seed.headCount}_W${seed.wingCount}_T${seed.tailCount}_L${seed.legCount}_S${seed.segmentCount}_${weaponRig}_${seed.hornStyle}_${normalizedId}`,
       },
       phases: [
         {
           phase: 1,
           hpThreshold: 1.0,
-          titleVi: `Giai Đoạn I · ${seed.title}`,
-          transformDescVi: 'Thăm dò chiến trường với hình thái chiến đấu chuẩn.',
+          titleVi: `Giai Đoạn I · ${variantTitle}`,
+          transformDescVi: 'Thăm dò chiến trường với hình thái đại quái thú khổng lồ.',
           damageMultiplier: 1.0,
           speedMultiplier: 1.0,
           scaleMultiplier: 1.0,
@@ -3458,39 +3576,84 @@ function build100Bosses(): BossDefinition[] {
         {
           phase: 2,
           hpThreshold: 0.65,
-          titleVi: `Giai Đoạn II · ${seed.name} Nổi Giận`,
+          titleVi: `Giai Đoạn II · ${variantName} Cuồng Nộ`,
           transformDescVi: `Hấp thụ linh lực chiến trường, giải phóng ${seed.arenaEffect2.toUpperCase()}!`,
-          damageMultiplier: 1.25,
-          speedMultiplier: 1.18,
-          scaleMultiplier: 1.08,
+          damageMultiplier: 1.32,
+          speedMultiplier: 1.24,
+          scaleMultiplier: 1.1,
           arenaEffect: seed.arenaEffect2,
         },
         {
           phase: 3,
           hpThreshold: 0.30,
-          titleVi: `Giai Đoạn III · ${seed.name} Thức Tỉnh Tối Thượng`,
-          transformDescVi: `Biến hình thức tỉnh hoàn toàn! Uy lực & tốc độ đạt đỉnh cao!`,
-          damageMultiplier: 1.55,
-          speedMultiplier: 1.35,
-          scaleMultiplier: 1.18,
+          titleVi: `Giai Đoạn III · ${variantName} Thức Tỉnh Tối Thượng`,
+          transformDescVi: 'Biến hình thức tỉnh hoàn toàn! Uy lực & tốc độ đạt đỉnh cao!',
+          damageMultiplier: 1.65,
+          speedMultiplier: 1.42,
+          scaleMultiplier: 1.22,
           arenaEffect: seed.arenaEffect3,
         },
       ],
-      skills: seed.skillKinds.map((kind, sIdx) => ({
-        id: `${id}-sk-${sIdx + 1}`,
-        nameVi: seed.skillNames[sIdx] || `Tuyệt Kỹ ${sIdx + 1}`,
-        kind,
-        damageMult: Number((1.15 + sIdx * 0.22).toFixed(2)),
-        radius: kind === 'slam' || kind === 'freeze_field' || kind === 'chaos_meteor' ? 9.5 + sIdx : 5.5,
-        windupSec: kind === 'volley' || kind === 'void_ambush' ? 0.55 : 0.95,
-        cooldownSec: Math.max(2.6, 5.2 - sIdx * 0.4),
-        colorHex: colorNum,
-      })),
-    };
-  });
+      skills: (() => {
+        const list: BossSkillMove[] = [];
+        const usedKinds = new Set<BossSkillMove['kind']>();
+
+        for (let sIdx = 0; sIdx < seed.skillKinds.length; sIdx++) {
+          const kind = seed.skillKinds[sIdx];
+          if (usedKinds.has(kind)) continue;
+          usedKinds.add(kind);
+          list.push({
+            id: `${normalizedId}-sk-${list.length + 1}`,
+            nameVi: seed.skillNames[sIdx] || `Tuyệt Kỹ ${list.length + 1}`,
+            kind,
+            damageMult: Number((1.22 + sIdx * 0.24).toFixed(2)),
+            radius: kind === 'slam' || kind === 'freeze_field' || kind === 'chaos_meteor' ? 13.5 + sIdx : 9.0,
+            windupSec: kind === 'volley' || kind === 'void_ambush' ? 0.5 : 0.86,
+            cooldownSec: Math.max(2.4, 4.8 - sIdx * 0.35),
+            colorHex: colorNum,
+          });
+        }
+
+        const extraSpecs: Array<{
+          kind: BossSkillMove['kind'];
+          nameVi: string;
+          damageMult: number;
+          radius: number;
+          windupSec: number;
+          cooldownSec: number;
+        }> = [
+          ...NEW_10_BOSS_SKILL_SPECS,
+          { kind: 'slam', nameVi: 'Địa Chấn Nghiền Nát', damageMult: 1.54, radius: 14.5, windupSec: 0.82, cooldownSec: 5.2 },
+          { kind: 'chaos_meteor', nameVi: 'Thiên Thạch Hủy Diệt', damageMult: 1.82, radius: 13.5, windupSec: 0.96, cooldownSec: 6.4 },
+          { kind: 'breath_cone', nameVi: 'Hơi Thở Nguyên Tố', damageMult: 1.42, radius: 11.5, windupSec: 0.65, cooldownSec: 4.8 },
+          { kind: 'lightning', nameVi: 'Thiên Lôi Trừng Phạt', damageMult: 1.56, radius: 11.0, windupSec: 0.78, cooldownSec: 5.0 },
+        ];
+
+        for (let step = 0; step < extraSpecs.length && list.length < 10; step++) {
+          const spec = extraSpecs[(idx * 3 + step) % extraSpecs.length];
+          if (usedKinds.has(spec.kind)) continue;
+          usedKinds.add(spec.kind);
+          list.push({
+            id: `${normalizedId}-sk-${list.length + 1}`,
+            nameVi: spec.nameVi,
+            kind: spec.kind,
+            damageMult: spec.damageMult,
+            radius: spec.radius,
+            windupSec: spec.windupSec,
+            cooldownSec: spec.cooldownSec,
+            colorHex: colorNum,
+          });
+        }
+
+        return list;
+      })(),
+    });
+  }
+
+  return result;
 }
 
-export const BOSS_DATABASE: BossDefinition[] = build100Bosses();
+export const BOSS_DATABASE: BossDefinition[] = build1000Bosses();
 
 export const BOSS_BY_ID: Record<string, BossDefinition> = Object.fromEntries(
   BOSS_DATABASE.map((b) => [b.id, b]),
@@ -3499,3 +3662,4 @@ export const BOSS_BY_ID: Record<string, BossDefinition> = Object.fromEntries(
 export const MANDATORY_FLAGSHIP_BOSSES: BossDefinition[] = BOSS_DATABASE.filter(
   (b) => b.isMandatoryFlagship,
 );
+

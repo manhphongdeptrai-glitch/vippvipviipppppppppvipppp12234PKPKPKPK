@@ -204,7 +204,7 @@ function build5000Characters(): CharacterDefinition[] {
       const orbitDir = i % 2 === 0 ? 1 : -1;
       const orbitSpeed = angleMode === 5 || angleMode === 1 ? orbitDir * 0.05 : 0;
 
-      const hpScaleMult = 5.2;
+      const hpScaleMult = 520.0;
       const voiceProfile: VoiceProfile =
         gender === 'Nữ' && clsDef.combatStyle !== 'juggernaut'
           ? 'female'
@@ -246,8 +246,8 @@ function build5000Characters(): CharacterDefinition[] {
         combatStyle: clsDef.combatStyle,
         preferredRange: clsDef.preferredRange,
         maxHp: Math.round(clsDef.baseHp * variance * hpScaleMult),
-        maxMp: Math.round(clsDef.baseMp * variance * 1.45),
-        attackPower: Math.round(clsDef.baseAtk * (0.94 + (i % 9) * 0.032)),
+        maxMp: Math.round(clsDef.baseMp * variance * 1.65),
+        attackPower: Math.round(clsDef.baseAtk * 4.2 * (0.94 + (i % 9) * 0.032)),
         defense: Math.round(clsDef.baseDef * variance * 1.4),
         moveSpeed: Number((clsDef.baseSpeed + ((i % 5) - 2) * 0.24).toFixed(2)),
         critChance: Number(Math.min(0.5, clsDef.baseCrit + (i % 5) * 0.02).toFixed(2)),
@@ -264,7 +264,7 @@ function build5000Characters(): CharacterDefinition[] {
         skinColor,
         signatureTag: `${clsDef.code}-${String(globalIndex).padStart(4, '0')}`,
         voiceProfile,
-        regenRate: Number((8.5 + clsDef.baseDef * 0.44).toFixed(1)),
+        regenRate: Number((145 + clsDef.baseDef * 6.5).toFixed(1)),
         bodyMorph,
         aiPersonality: CLASS_AI_PERSONALITY[clsDef.id],
         movementArchetypeId: movArch,

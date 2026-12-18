@@ -2,7 +2,7 @@ import { CameraAnglePreset, SkillGroupKey } from '../types/game';
 import { AudioKind } from './types_bridge';
 
 /**
- * 9 canonical AAA MMORPG Skill Categories (220+ unique skills total)
+ * 9 canonical AAA MMORPG Skill Categories (1,020+ unique skills total)
  */
 export type SkillCategory9 =
   | 'single_target'
@@ -240,7 +240,7 @@ export const CATEGORY9_META: Record<
   summoning: { label: 'Triệu Hồi Thần Thú', shortLabel: 'Triệu Hồi', code: 'SUM', targetCount: 25 },
   transformation: { label: 'Biến Thân Thần Ma', shortLabel: 'Biến Thân', code: 'TRF', targetCount: 20 },
   defensive: { label: 'Phòng Thủ & Khiên', shortLabel: 'Phòng Thủ', code: 'DEF', targetCount: 20 },
-  teleportation: { label: 'Dịch Chuyển & Tốc Biến', shortLabel: 'Di Chuyển', code: 'TEL', targetCount: 15 },
+  teleportation: { label: 'Thân Pháp & Đột Kích', shortLabel: 'Đột Kích', code: 'TEL', targetCount: 15 },
   ultimate: { label: 'Tối Thượng 9 Giai Đoạn', shortLabel: 'Tối Thượng', code: 'ULT', targetCount: 30 },
   internal_energy: { label: 'Nội Công & Khí Công', shortLabel: 'Nội Công', code: 'QI', targetCount: 20 },
   cc_support: { label: 'Khống Chế & Hỗ Trợ', shortLabel: 'Khống Chế', code: 'CC', targetCount: 20 },

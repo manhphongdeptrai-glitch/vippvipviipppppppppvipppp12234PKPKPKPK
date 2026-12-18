@@ -24,6 +24,8 @@ import {
   MovementSkillDefinition,
 } from '../engine/MovementCore';
 
+import { SUPERMAN_10_SKILLS, SupermanSkillId } from '../engine/MovementEngine';
+
 interface MovementGodModalProps {
   open: boolean;
   activeArchetypeId: MovementArchetypeId;
@@ -32,6 +34,7 @@ interface MovementGodModalProps {
   gamepadConnected: boolean;
   onClose: () => void;
   onTriggerSkill: (skill: MovementSkillDefinition) => void;
+  onTriggerSupermanSkill?: (id: SupermanSkillId) => void;
   onSwitchArchetype: (archetypeId: MovementArchetypeId) => void;
   onChangeKeybind: (action: MovementActionKey, code: string) => void;
   onResetKeybinds: () => void;
@@ -45,6 +48,7 @@ export function MovementGodModal({
   gamepadConnected,
   onClose,
   onTriggerSkill,
+  onTriggerSupermanSkill,
   onSwitchArchetype,
   onChangeKeybind,
   onResetKeybinds,
@@ -197,7 +201,49 @@ export function MovementGodModal({
             </div>
 
             {/* Grid */}
-            <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 bg-[#0d0a08]">
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#0d0a08]">
+              {/* Showcase: 10 Tuyệt Chiêu Di Chuyển Siêu Nhân */}
+              <div className="rounded-xl border border-sky-400/50 bg-[#0b1524] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-sky-300" />
+                    <h3 className="font-display text-sm font-bold text-sky-200">
+                      10 TUYỆT CHIÊU DI CHUYỂN SIÊU NHÂN (SUPERMAN MOVEMENT SKILLS)
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-sky-300/85">
+                    Bấm trực tiếp hoặc dùng phím nóng (Alt+1..0)
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                  {SUPERMAN_10_SKILLS.map((sk, idx) => {
+                    const catIdx = MOVEMENT_CATEGORIES.findIndex((c) => c.id === sk.category);
+                    const cd = catIdx >= 0 ? cooldowns[catIdx] || 0 : 0;
+                    return (
+                      <button
+                        key={sk.id}
+                        onClick={() => onTriggerSupermanSkill?.(sk.id)}
+                        className={`text-left rounded-lg p-2 border transition-colors ${
+                          cd > 0
+                            ? 'bg-[#121a28]/70 border-slate-600/50 text-slate-300'
+                            : 'bg-[#102238] hover:bg-[#183454] border-sky-400/60 text-sky-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                          <span className="text-amber-300">#{idx + 1} [{sk.hotkey}]</span>
+                          <span className="font-mono-tabular text-sky-300">
+                            {cd > 0 ? `${cd.toFixed(1)}s` : `${sk.cooldownSec}s`}
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-white mt-0.5 truncate">{sk.nameVi}</div>
+                        <div className="text-[10px] text-slate-300 mt-0.5 line-clamp-2">{sk.descriptionVi}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {filteredSkills.map((sk) => {
                 const catMeta = MOVEMENT_CATEGORIES[sk.categoryIndex];
                 const archMeta = ARCHETYPE_BY_ID[sk.archetypeId];
@@ -266,6 +312,7 @@ export function MovementGodModal({
                   </div>
                 );
               })}
+              </div>
             </div>
           </div>
         )}

@@ -14,6 +14,7 @@ export interface HeroAppearance {
   helm: HelmStyle;
   armor: ArmorStyle;
   weapon: WeaponStyle;
+  weaponId?: string;
   boots: BootStyle;
   capeEnabled: boolean;
   primaryColor: string;
@@ -149,6 +150,8 @@ export interface HudSnapshot {
   biome: BiomeId;
   biomeLabel: string;
   fps: number;
+  frameTimeMs?: number;
+  capacityFps?: number;
   drawCalls: number;
   triangles: number;
   isSoftwareGl: boolean;
@@ -254,6 +257,46 @@ export interface HudSnapshot {
   avSyncActive?: boolean;
   activeParticles?: number;
   crowdCount?: number;
+  // MASSIVE PURSUIT WARFARE & 500 UNIQUE WEAPONS Telemetry
+  equippedWeaponCode?: string;
+  equippedWeaponName?: string;
+  equippedWeaponLevel?: number;
+  weaponSpecialName?: string;
+  weaponSpecialCooldown?: number;
+  activeMountId?: string | null;
+  activeMountName?: string | null;
+  activeMountCategory?: string | null;
+  activeMountSkill?: string | null;
+  mountedFlying?: boolean;
+  battlefieldHazardWarning?: string | null;
+  capturedTowersTeamA?: number;
+  capturedTowersTeamB?: number;
+  destroyedStructuresCount?: number;
+  activeTacticName?: string;
+  cutscene?: {
+    active: boolean;
+    kind: 'sky_lineup' | 'high_ground_ambush';
+    title: string;
+    subtitle: string;
+    heroName?: string;
+    heroLine?: string;
+    remainingSec: number;
+  } | null;
+  storyMission?: {
+    id: string;
+    index: number;
+    chapter: number;
+    chapterTitle: string;
+    title: string;
+    objectiveText: string;
+    progress: number;
+    required: number;
+    zoneName: string;
+    zoneCoords: [number, number];
+    bossName: string | null;
+    completedCount: number;
+  } | null;
+  lastFinisherBanner?: string | null;
 }
 
 export interface SceneNodeSummary {

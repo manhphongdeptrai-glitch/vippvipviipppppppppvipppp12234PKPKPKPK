@@ -76,7 +76,17 @@ export type WeaponAudioEvent =
   | 'critical_hit'
   | 'weapon_clash'
   | 'weapon_break'
-  | 'ultimate_attack';
+  | 'ultimate_attack'
+  | 'punch_flesh'
+  | 'kick_flesh'
+  | 'sword_slash_hit'
+  | 'parry_clang'
+  | 'metal_clash'
+  | 'highspeed_rush'
+  | 'midair_collision'
+  | 'ground_fall'
+  | 'shockwave'
+  | 'boss_ultimate';
 
 export type WeaponAudioFamily =
   | 'greatsword'

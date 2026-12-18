@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -50,11 +50,13 @@ import { GameEngine } from './engine/GameEngine';
 import { BattlefieldMapId } from './engine/MapManager';
 import {
   DEFAULT_MOVEMENT_KEYBINDS,
+  MOVEMENT_CATEGORIES,
   MovementActionKey,
   MovementArchetypeId,
   MovementKeybinds,
   MovementSkillDefinition,
 } from './engine/MovementCore';
+import { SUPERMAN_10_SKILLS } from './engine/MovementEngine';
 import { SKILL_GROUPS, SKILLS_PER_CHARACTER } from './engine/SkillDatabase';
 import {
   CameraAnglePreset,
@@ -109,6 +111,8 @@ const INITIAL_HUD: HudSnapshot = {
   biome: 'citadel',
   biomeLabel: 'Thành Trì Cổ Đại · CITADEL',
   fps: 60,
+  frameTimeMs: 3.5,
+  capacityFps: 285,
   drawCalls: 0,
   triangles: 0,
   isSoftwareGl: false,
@@ -157,8 +161,8 @@ const INITIAL_HUD: HudSnapshot = {
     title: 'Rồng Lửa Ba Đầu Tối Cổ',
     category: 'Rồng Hủy Diệt',
     phaseTitle: 'Giai Đoạn I · Khởi Đầu',
-    hp: 16800,
-    maxHp: 16800,
+    hp: 1680000,
+    maxHp: 1680000,
     phase: 1,
     defeated: false,
   },
@@ -168,7 +172,7 @@ const INITIAL_HUD: HudSnapshot = {
   defeatedBossCount: 0,
   completedScenarioCount: 0,
   playerPos: { x: 0, y: 2, z: 120 },
-  playerImmortal: true,
+  playerImmortal: false,
   dead: false,
   victoryBanner: false,
   speedKmh: 0,
@@ -200,6 +204,21 @@ const INITIAL_HUD: HudSnapshot = {
   avSyncActive: false,
   activeParticles: 0,
   crowdCount: 0,
+  equippedWeaponCode: 'WEAPON_001',
+  equippedWeaponName: 'Thiên Kiếm Cổ Ngữ',
+  equippedWeaponLevel: 1,
+  weaponSpecialName: 'Kiếm Khí Xoắn Ốc',
+  weaponSpecialCooldown: 0,
+  activeMountId: null,
+  activeMountName: null,
+  activeMountCategory: null,
+  activeMountSkill: null,
+  mountedFlying: false,
+  battlefieldHazardWarning: null,
+  capturedTowersTeamA: 0,
+  capturedTowersTeamB: 0,
+  destroyedStructuresCount: 0,
+  activeTacticName: 'Bao Vây Tứ Hướng',
 };
 
 function formatDuration(sec: number): string {
@@ -208,19 +227,84 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMsg: string;
+}
+
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, errorMsg: '' };
+
+  static getDerivedStateFromError(err: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMsg: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  componentDidCatch(err: unknown) {
+    console.error('[AppErrorBoundary] UI error caught safely:', err);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0b0e14] p-6 text-center text-[#efe6cf]">
+          <h2 className="font-display text-2xl font-bold text-[#f3d58a]">Khôi Phục Giao Diện An Toàn</h2>
+          <p className="text-xs text-[#b9aa8a] mt-2 max-w-md">
+            Tiến trình chiến đấu và dữ liệu lưu của bạn được bảo toàn nguyên vẹn ({this.state.errorMsg}).
+          </p>
+          <button
+            onClick={() => this.setState({ hasError: false, errorMsg: '' })}
+            className="mt-4 px-5 py-2.5 rounded-lg bg-[#c8a55b] text-[#140f09] text-sm font-bold"
+          >
+            Tiếp Tục Chơi Ngay
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <GameAppInner />
+    </AppErrorBoundary>
+  );
+}
+
+function GameAppInner() {
+  const initialSave = useMemo(() => loadRpgSaveState(), []);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
 
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [hud, setHud] = useState<HudSnapshot>(() => ({
+    ...INITIAL_HUD,
+    level: initialSave.level,
+    xp: initialSave.xp,
+    xpToNext: initialSave.xpToNext,
+    gold: initialSave.gold,
+    rpgEssence: initialSave.essence,
+    playerImmortal: initialSave.settings.playerImmortal,
+    autoBattle: initialSave.settings.autoBattle,
+  }));
   const [floatingDmgs, setFloatingDmgs] = useState<FloatingDamage[]>([]);
   const [speechBubbles, setSpeechBubbles] = useState<SpeechBubble[]>([]);
   const [appearance, setAppearance] = useState<HeroAppearance>(DEFAULT_APPEARANCE);
-  const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
+  const [inventory, setInventory] = useState<InventoryItem[]>(() => {
+    if (!initialSave.inventory || initialSave.inventory.length === 0) return INITIAL_INVENTORY;
+    const byId = new Map(initialSave.inventory.map((s) => [s.id, s]));
+    return INITIAL_INVENTORY.map((item) => {
+      const saved = byId.get(item.id);
+      return saved ? { ...item, equipped: saved.equipped, quantity: saved.quantity } : item;
+    });
+  });
   const [quests, setQuests] = useState<QuestItem[]>(INITIAL_QUESTS);
 
-  const [quality, setQuality] = useState<GraphicsQuality>('high');
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
+  const [quality, setQuality] = useState<GraphicsQuality>(initialSave.settings.quality || 'high');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialSave.settings.timeOfDay || 'day');
   const [muted, setMuted] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [webglLost, setWebglLost] = useState(false);
@@ -242,12 +326,16 @@ export default function App() {
     | 'scenarios'
     | 'studio'
   >('none');
-  const [rpgSave, setRpgSave] = useState<PlayerRpgSaveState>(() => loadRpgSaveState());
-  const [audioSettings, setAudioSettings] = useState<AudioSettings>(DEFAULT_AUDIO_SETTINGS);
-  const [movementKeybinds, setMovementKeybinds] = useState<MovementKeybinds>({
-    ...DEFAULT_MOVEMENT_KEYBINDS,
-    sprint: 'ShiftLeft',
-  });
+  const [rpgSave, setRpgSave] = useState<PlayerRpgSaveState>(() => initialSave);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(
+    initialSave.settings.audioSettings || DEFAULT_AUDIO_SETTINGS,
+  );
+  const [movementKeybinds, setMovementKeybinds] = useState<MovementKeybinds>(
+    initialSave.settings.movementKeybinds || {
+      ...DEFAULT_MOVEMENT_KEYBINDS,
+      sprint: 'ShiftLeft',
+    },
+  );
   const [sceneNodes, setSceneNodes] = useState<SceneNodeSummary[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -268,9 +356,10 @@ export default function App() {
     const engine = new GameEngine(mount, DEFAULT_APPEARANCE, {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onFloatingDamage: (dmg) => {
-        setFloatingDmgs((prev) => [...prev.slice(-14), dmg]);
+        if (!/^[+-]?\d+$/.test(String(dmg.amount).trim())) return;
+        setFloatingDmgs((prev) => [...prev.slice(-18), dmg]);
       },
-      onSpeechBubbles: (bubbles) => setSpeechBubbles(bubbles),
+      onSpeechBubbles: () => setSpeechBubbles([]),
       onEnemyDefeated: (kind, xp, gold, name) => {
         showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
         setRpgSave({ ...engine.getRpgSaveState() });
@@ -304,7 +393,7 @@ export default function App() {
     if (floatingDmgs.length === 0) return;
     const id = window.setInterval(() => {
       const now = performance.now();
-      setFloatingDmgs((prev) => prev.filter((d) => now - d.createdAt < 850));
+      setFloatingDmgs((prev) => prev.filter((d) => now - d.createdAt < 950));
     }, 150);
     return () => window.clearInterval(id);
   }, [floatingDmgs.length]);
@@ -423,14 +512,17 @@ export default function App() {
     (item: InventoryItem) => {
       if (!item.applyKey) return;
       const { slot, value, primaryColor, accentColor } = item.applyKey;
-      setInventory((prev) =>
-        prev.map((it) => {
+      setInventory((prev) => {
+        const next = prev.map((it) => {
           if (it.category === item.category) {
             return { ...it, equipped: it.id === item.id };
           }
           return it;
-        }),
-      );
+        });
+        engineRef.current?.syncExternalInventoryToSave(next);
+        if (engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        return next;
+      });
       handleUpdateAppearance({
         [slot]: value,
         ...(primaryColor ? { primaryColor } : {}),
@@ -450,9 +542,14 @@ export default function App() {
         showToast(kind === 'hp' ? 'Sinh lực đã đầy' : 'Năng lượng đã đầy');
         return;
       }
-      setInventory((prev) =>
-        prev.map((it) => (it.id === item.id ? { ...it, quantity: Math.max(0, it.quantity - 1) } : it)),
-      );
+      setInventory((prev) => {
+        const next = prev.map((it) =>
+          it.id === item.id ? { ...it, quantity: Math.max(0, it.quantity - 1) } : it,
+        );
+        engineRef.current?.syncExternalInventoryToSave(next);
+        if (engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        return next;
+      });
     },
     [showToast],
   );
@@ -574,41 +671,26 @@ export default function App() {
       {hud.cameraMode !== 'multistream' && (
         <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
           {floatingDmgs.map((d) => {
-            const colorCls =
+            const bloodCls =
               d.kind === 'crit'
-                ? 'text-amber-300 text-2xl font-extrabold'
+                ? 'dmg-blood-crit'
                 : d.kind === 'magic'
-                  ? 'text-sky-300 text-lg font-bold'
+                  ? 'dmg-blood-magic'
                   : d.kind === 'heal'
-                    ? 'text-emerald-400 text-lg font-bold'
+                    ? 'dmg-blood-heal'
                     : d.kind === 'playerHit'
-                      ? 'text-rose-400 text-lg font-bold'
-                      : 'text-[#efe6cf] text-base font-bold';
+                      ? 'dmg-blood-boss'
+                      : 'dmg-blood-normal';
             return (
               <div
                 key={d.id}
-                className={`absolute font-mono-tabular drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] -translate-x-1/2 -translate-y-1/2 transition-transform duration-500 ${colorCls}`}
-                style={{ left: d.x, top: d.y - 24 }}
+                className={`absolute dmg-pop-blood select-none ${bloodCls}`}
+                style={{ left: d.x, top: d.y - 34 }}
               >
                 {d.amount}
               </div>
             );
           })}
-
-          {speechBubbles.map((b) => (
-            <div
-              key={b.id}
-              className={`absolute -translate-x-1/2 -translate-y-full px-2.5 py-1 rounded-lg border shadow-lg max-w-[210px] text-center ${
-                b.team === 'teamA'
-                  ? 'bg-[#101828]/92 border-sky-400/75 text-sky-100'
-                  : 'bg-[#2a1016]/92 border-rose-400/75 text-rose-100'
-              }`}
-              style={{ left: b.x, top: b.y }}
-            >
-              <div className="text-[9px] font-bold text-[#f3d58a] truncate">{b.speaker}</div>
-              <div className="text-[11px] font-bold leading-tight text-white">{b.text}</div>
-            </div>
-          ))}
         </div>
       )}
 
@@ -746,7 +828,9 @@ export default function App() {
               </div>
               <div className="flex items-center justify-between font-mono-tabular text-[#a99a7c]">
                 <span>ATK {hud.attackPower} · Đại lục 7km</span>
-                <span>{hud.fps} FPS</span>
+                <span className="text-emerald-300 font-bold">
+                  {hud.fps} FPS · ~{hud.capacityFps ?? 285} cap ({hud.frameTimeMs ?? 3.5}ms)
+                </span>
               </div>
             </div>
           </div>
@@ -862,20 +946,25 @@ export default function App() {
                   SLOW-MO
                 </span>
               )}
+              <button
+                onClick={() => engineRef.current?.triggerSkyLineupCutscene()}
+                className="px-2 py-0.5 rounded bg-[#182232] hover:bg-[#223047] border border-amber-400/50 text-[10px] font-bold text-amber-200"
+                title="Dàn đội hình 2 hàng trên không 30m trước khi giao chiến"
+              >
+                Dàn Hàng 30m
+              </button>
+              <button
+                onClick={() => engineRef.current?.triggerHighGroundAmbushCutscene()}
+                className="px-2 py-0.5 rounded bg-[#2a1522] hover:bg-[#3e1e32] border border-rose-400/50 text-[10px] font-bold text-rose-200"
+                title="Đứng trên cao quan sát & thoại điện ảnh trước khi lao xuống"
+              >
+                Đứng Cao Phục Kích
+              </button>
             </div>
 
-            {hud.activeSkillBanner && (
-              <div
-                className={`sro-panel rounded-md px-4 py-1 text-center border ${
-                  hud.activeSkillBanner.isUltimate
-                    ? 'border-amber-300 bg-[#32150e]/95'
-                    : 'border-sky-400/70 bg-[#0f1a2b]/95'
-                }`}
-              >
-                <span className="text-[10px] uppercase tracking-wider text-[#cbb88f] mr-2">
-                  {hud.activeSkillBanner.isUltimate ? 'TUYỆT KỸ TỐI THƯỢNG' : 'THI TRIỂN SIÊU NHIÊN'}
-                </span>
-                <span className="font-display text-sm font-bold text-[#f3d58a]">{hud.activeSkillBanner.name}</span>
+            {hud.battlefieldHazardWarning && (
+              <div className="sro-panel rounded-md px-3.5 py-1 border border-rose-400/80 bg-[#321014]/95 text-xs font-extrabold text-rose-200 animate-pulse">
+                {hud.battlefieldHazardWarning}
               </div>
             )}
 
@@ -889,6 +978,30 @@ export default function App() {
                     Nhiệt {hud.camHotspotHeat}
                   </span>
                 )}
+              </div>
+            )}
+
+            {hud.storyMission && !hud.activeScenario && (
+              <div className="pointer-events-auto w-[min(450px,86vw)] sro-panel rounded-lg px-3.5 py-2 border border-sky-400/55">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-sky-300 truncate">
+                    {hud.storyMission.id} · {hud.storyMission.title}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-mono-tabular text-[10px] text-amber-300">
+                      {hud.storyMission.completedCount}/200
+                    </span>
+                    <button
+                      onClick={() => engineRef.current?.startStoryMission(hud.storyMission!.id)}
+                      className="px-2 py-0.5 rounded bg-sky-500/85 hover:bg-sky-400 text-slate-950 text-[10px] font-bold"
+                    >
+                      Tới Mục Tiêu
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-200 truncate">
+                  {hud.storyMission.objectiveText} ({hud.storyMission.progress}/{hud.storyMission.required})
+                </div>
               </div>
             )}
 
@@ -909,12 +1022,35 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+                <div className="mt-1 text-[11px] font-semibold text-sky-200 truncate">
+                  Nhiệm vụ {hud.activeScenario.missionIndex ?? 1}/{hud.activeScenario.missionsTotal ?? 200}:{' '}
+                  {hud.activeScenario.missionTitle || hud.activeScenario.objectiveLabel}
+                </div>
                 <div className="mt-1 h-1.5 w-full rounded-sm bg-[#161c28] overflow-hidden">
                   <div
                     className="h-full bg-amber-400 transition-all duration-150"
                     style={{ width: `${hud.activeScenario.progressPct}%` }}
                   />
                 </div>
+                {hud.activeScenario.wallActive && (
+                  <div className="mt-1.5 rounded bg-[#241214]/90 border border-rose-400/55 px-2 py-1">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-rose-200">
+                      <span>{hud.activeScenario.wallName || 'Tường Thành Cổ'} — Phá để gọi Boss!</span>
+                      <span className="font-mono-tabular">
+                        {Math.round(hud.activeScenario.wallHp).toLocaleString('vi-VN')} /{' '}
+                        {Math.round(hud.activeScenario.wallMaxHp).toLocaleString('vi-VN')}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-1.5 w-full rounded-sm bg-[#110a0b] overflow-hidden">
+                      <div
+                        className="h-full bg-rose-500 transition-all duration-150"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, (hud.activeScenario.wallHp / Math.max(1, hud.activeScenario.wallMaxHp)) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
                 <div className="mt-1 flex items-center justify-between text-[10px] text-slate-300">
                   <span>Di chuyển: {hud.activeScenario.movementModeLabel}</span>
                   <span className={hud.activeScenario.twistTriggered ? 'text-rose-300 font-bold' : 'text-slate-400'}>
@@ -1063,7 +1199,7 @@ export default function App() {
                 onClick={() => setOpenModal((m) => (m === 'bosses' ? 'none' : 'bosses'))}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-rose-500/70 bg-[#2a1216]/95 hover:bg-[#3f1920] text-xs font-bold text-rose-200 transition-colors whitespace-nowrap"
               >
-                <Crown className="w-3.5 h-3.5 text-rose-400" /> 100 Boss ({hud.defeatedBossCount})
+                <Crown className="w-3.5 h-3.5 text-rose-400" /> 1.000 Boss ({hud.defeatedBossCount})
               </button>
 
               <button
@@ -1192,6 +1328,26 @@ export default function App() {
         </>
       )}
 
+      {hud.cutscene?.active && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-28 z-30 flex flex-col items-center px-4">
+          <div className="sro-panel rounded-xl px-6 py-3.5 border-2 border-amber-300/80 bg-[#0b0f18]/92 max-w-2xl text-center shadow-2xl">
+            <div className="flex items-center justify-center gap-2 text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+              <span>{hud.cutscene.title}</span>
+              <span className="font-mono-tabular text-sky-300">· {hud.cutscene.remainingSec}s</span>
+            </div>
+            <div className="text-xs text-slate-300 mt-1">{hud.cutscene.subtitle}</div>
+            {hud.cutscene.heroLine && (
+              <div className="mt-2 rounded-lg bg-rose-950/55 border border-rose-400/50 px-4 py-2">
+                <div className="text-[11px] font-bold text-amber-300">{hud.cutscene.heroName}</div>
+                <div className="font-display text-lg font-extrabold text-white mt-0.5">
+                  &ldquo;{hud.cutscene.heroLine}&rdquo;
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {hud.victoryBanner && (
         <div className="pointer-events-none fixed top-28 left-1/2 -translate-x-1/2 z-20 sro-panel rounded-lg px-6 py-3 text-center">
           <div className="font-display text-lg font-bold text-[#f3d58a]">CHIẾN THẮNG IGNIS REX</div>
@@ -1220,13 +1376,7 @@ export default function App() {
 
       {/* Movement Telemetry & Quick Controls (Bottom-Left) */}
       {!dockCollapsed && hud.cameraMode !== 'multistream' && (
-        <div className="pointer-events-none fixed bottom-3.5 left-3.5 z-20 flex flex-col gap-1.5 max-w-[290px]">
-          {hud.movementComboBanner && (
-            <div className="sro-panel rounded px-3 py-1 border border-sky-400/80 bg-[#0d1c2e]/95 text-xs font-extrabold text-sky-200">
-              {hud.movementComboBanner}
-            </div>
-          )}
-
+        <div className="pointer-events-none fixed bottom-3.5 left-3.5 z-20 flex flex-col gap-1.5 max-w-[348px]">
           <div className="pointer-events-auto sro-panel rounded-lg p-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -1250,57 +1400,118 @@ export default function App() {
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                onClick={() => engineRef.current?.triggerMovementCategory('free_flight')}
-                className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
-                  hud.isFlying
-                    ? 'bg-sky-500 text-slate-950 border-sky-300'
-                    : 'bg-[#1a1510] hover:bg-[#2a2117] text-[#efe6cf] border-[#8a7243]/60'
-                }`}
-              >
-                Bay [X]
-              </button>
-              <button
-                onClick={() => engineRef.current?.triggerMovementCategory('hunter_pursuit')}
-                className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
-                  hud.pursuitActive
-                    ? 'bg-amber-500 text-slate-950 border-amber-300'
-                    : 'bg-[#1a1510] hover:bg-[#2a2117] text-[#efe6cf] border-[#8a7243]/60'
-                }`}
-              >
-                Truy Đuổi [Y]
-              </button>
-              <button
-                onClick={() => engineRef.current?.triggerMovementCategory('grappling_hook')}
-                className="px-2 py-1 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
-              >
-                Móc [U]
-              </button>
-              <button
-                onClick={() => engineRef.current?.triggerMovementCategory('hyper_slide')}
-                className="px-2 py-1 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
-              >
-                Trượt [Z]
-              </button>
-              <button
-                onClick={() => engineRef.current?.triggerMovementCategory('teleport_dash')}
-                className="px-2 py-1 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
-              >
-                Biến [P]
-              </button>
-              <button
-                onClick={() => engineRef.current?.triggerMovementCategory('meteor_drop')}
-                className="px-2 py-1 rounded bg-[#271611] hover:bg-[#3d2119] border border-orange-400/50 text-[10px] font-bold text-orange-200"
-              >
-                Thiên Thạch [O]
-              </button>
-              <button
-                onClick={() => setOpenModal('movement')}
-                className="px-2 py-1 rounded bg-[#112438] hover:bg-[#193654] border border-sky-400/60 text-[10px] font-bold text-sky-200"
-              >
-                200+ Chiêu [L]
-              </button>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-bold text-sky-300">
+                <span>10 TUYỆT CHIÊU SIÊU NHÂN</span>
+                <button
+                  onClick={() => setOpenModal('movement')}
+                  className="px-1.5 py-0.5 rounded bg-[#112438] hover:bg-[#193654] border border-sky-400/60 text-[10px] font-bold text-sky-200"
+                >
+                  200+ Chiêu [L]
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {SUPERMAN_10_SKILLS.map((sk, idx) => {
+                  const catIdx = MOVEMENT_CATEGORIES.findIndex((c) => c.id === sk.category);
+                  const cd = catIdx >= 0 ? hud.movementCooldowns[catIdx] || 0 : 0;
+                  const isActive =
+                    (sk.id === 'HYPER_FLIGHT' && hud.isFlying) ||
+                    (sk.id === 'SUPER_DASH' && hud.speedKmh > 110);
+                  return (
+                    <button
+                      key={sk.id}
+                      onClick={() => engineRef.current?.executeSupermanMovement(sk.id)}
+                      title={`${sk.nameVi} (${sk.hotkey}) — ${sk.descriptionVi}`}
+                      className={`px-1.5 py-1 rounded text-[10px] font-bold border text-left transition-colors flex items-center justify-between gap-1 ${
+                        isActive
+                          ? 'bg-sky-500 text-slate-950 border-sky-300'
+                          : cd > 0
+                            ? 'bg-[#13100d] text-[#8d7d60] border-[#8a7243]/35'
+                            : 'bg-[#1a1510] hover:bg-[#2a2117] text-[#efe6cf] border-[#8a7243]/60'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {idx + 1}. {sk.nameVi}
+                      </span>
+                      <span className="font-mono-tabular shrink-0 text-[9px] text-amber-300">
+                        {cd > 0 ? `${cd.toFixed(1)}s` : `[${sk.hotkey}]`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <button
+                  onClick={() => engineRef.current?.triggerMovementCategory('hunter_pursuit')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                    hud.pursuitActive
+                      ? 'bg-amber-500 text-slate-950 border-amber-300'
+                      : 'bg-[#1a1510] hover:bg-[#2a2117] text-[#efe6cf] border-[#8a7243]/60'
+                  }`}
+                >
+                  Truy Đuổi [Y]
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerMovementCategory('grappling_hook')}
+                  className="px-2 py-0.5 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
+                >
+                  Móc [U]
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerMovementCategory('spiral_flight')}
+                  className="px-2 py-0.5 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
+                >
+                  Bay Xoắn
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-1.5 border-t border-[#8a7243]/35 space-y-1">
+              <div className="flex items-center justify-between gap-1 text-[10px]">
+                <span className="text-amber-300 font-bold truncate">
+                  {hud.equippedWeaponCode} Lv.{hud.equippedWeaponLevel ?? 1} · {hud.equippedWeaponName}
+                </span>
+                <span className="text-slate-300 shrink-0">
+                  Tháp {hud.capturedTowersTeamA ?? 0}/{hud.capturedTowersTeamB ?? 0}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[10px] text-[#cbb88f]">
+                <span className="truncate">Chiến thuật: {hud.activeTacticName}</span>
+                {hud.activeMountName && (
+                  <span className="text-cyan-300 font-semibold truncate">{hud.activeMountName}</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <button
+                  onClick={() => engineRef.current?.cyclePlayerMount()}
+                  className={`px-2 py-1 rounded text-[10px] font-bold border transition-colors ${
+                    hud.activeMountId
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-[#1a1510] hover:bg-[#2a2117] text-emerald-200 border-emerald-500/45'
+                  }`}
+                >
+                  {hud.activeMountId ? 'Đổi 12 Thú/Xe [7]' : 'Thú Cưỡi [7]'}
+                </button>
+                <button
+                  onClick={() => engineRef.current?.triggerWeaponSpecial()}
+                  disabled={(hud.weaponSpecialCooldown ?? 0) > 0}
+                  className="px-2 py-1 rounded bg-[#271d10] hover:bg-[#3a2b17] disabled:opacity-45 border border-amber-400/60 text-[10px] font-bold text-amber-200"
+                  title={hud.weaponSpecialName}
+                >
+                  {(hud.weaponSpecialCooldown ?? 0) > 0
+                    ? `Vũ Khí ${(hud.weaponSpecialCooldown ?? 0).toFixed(1)}s`
+                    : 'Chiêu Vũ Khí [8]'}
+                </button>
+                {hud.activeMountId && (
+                  <button
+                    onClick={() => engineRef.current?.triggerMountSkill()}
+                    className="px-2 py-1 rounded bg-[#10262a] hover:bg-[#16383e] border border-cyan-400/60 text-[10px] font-bold text-cyan-200"
+                    title={hud.activeMountSkill || 'Kỹ năng thú cưỡi'}
+                  >
+                    Chiêu Cưỡi [9]
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1308,21 +1519,6 @@ export default function App() {
 
       {/* Collapsible Silkroad Bronze-Gold Action Underbar & EXP Strip */}
       <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[96vw]">
-        {hud.commentatorLine && !dockCollapsed && (
-          <div className="pointer-events-none mb-2 sro-panel rounded-md px-4 py-1.5 border border-sky-400/70 bg-[#0d1624]/95 text-center max-w-2xl">
-            <span className="text-[10px] font-bold text-sky-300 mr-2 uppercase">
-              {hud.commentatorLine.speaker}:
-            </span>
-            <span className="text-xs font-semibold text-white">{hud.commentatorLine.text}</span>
-          </div>
-        )}
-        {hud.voiceLineText && !dockCollapsed && (
-          <div className="pointer-events-none mb-2 sro-panel rounded-md px-4 py-1.5 border border-amber-300/60 bg-[#110e0a]/95 text-center max-w-xl">
-            <span className="text-[10px] font-bold text-amber-300 mr-2">THOẠI CHIẾN TRƯỜNG:</span>
-            <span className="text-xs font-semibold text-white">{hud.voiceLineText}</span>
-          </div>
-        )}
-
         <button
           onClick={() => setDockCollapsed((c) => !c)}
           className="mb-1 inline-flex items-center gap-1.5 px-3 py-0.5 rounded border border-[#8a7243]/80 bg-[#16120e]/95 text-[11px] font-medium text-[#d5c39c] hover:text-[#f3d58a] transition-colors"
@@ -1361,7 +1557,7 @@ export default function App() {
                   onClick={() => engineRef.current?.triggerSkillSlot(38)}
                   className="px-1.5 py-0.5 rounded bg-[#18172b] hover:bg-[#252444] border border-purple-400/50 text-purple-200 font-semibold"
                 >
-                  [E] Cổng KG
+                  [E] Hư Không Trảm
                 </button>
                 <button
                   onClick={() => engineRef.current?.triggerSkillSlot(45)}
@@ -1602,6 +1798,7 @@ export default function App() {
         appearance={appearance}
         inventory={inventory}
         equippedWeaponId={rpgSave.equippedWeaponId}
+        equippedWeaponLevel={hud.equippedWeaponLevel ?? 1}
         equippedOutfitId={rpgSave.equippedOutfitId}
         playerEvolutionTier={hud.playerEvolutionTier}
         gold={hud.gold}
@@ -1612,6 +1809,9 @@ export default function App() {
         onEquipVisualWeapon={(w) => {
           engineRef.current?.equipVisualWeapon(w.id);
           if (engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        }}
+        onUpgradeEquippedWeapon={() => {
+          engineRef.current?.upgradeEquippedWeapon();
         }}
         onEquipVisualOutfit={(o) => {
           engineRef.current?.equipVisualOutfit(o.styleId);
@@ -1628,6 +1828,13 @@ export default function App() {
         onClose={() => setOpenModal('none')}
         quests={quests}
         onClaimReward={handleClaimQuest}
+        activeScenario={hud.activeScenario}
+        onStartScenario={(scenarioId) => engineRef.current?.startScenarioById(scenarioId)}
+        storyCampaign={rpgSave.storyCampaign}
+        onStartStoryMission={(missionId) => {
+          engineRef.current?.startStoryMission(missionId);
+          if (engineRef.current) setRpgSave({ ...engineRef.current.getRpgSaveState() });
+        }}
       />
 
       <SkillLibraryModal
@@ -1677,6 +1884,12 @@ export default function App() {
           const ok = engineRef.current?.triggerMovementCategory(skill.id, true);
           if (ok) {
             showToast(`Kích hoạt: ${skill.name} (${skill.archetypeId})`);
+          }
+        }}
+        onTriggerSupermanSkill={(id) => {
+          const ok = engineRef.current?.executeSupermanMovement(id, true);
+          if (ok) {
+            showToast(`Kích hoạt Tuyệt Chiêu Siêu Nhân: ${id}`);
           }
         }}
         onSwitchArchetype={(archId) => {

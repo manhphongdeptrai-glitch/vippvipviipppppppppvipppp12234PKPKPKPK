@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Compass, Flag, Play, Search, ShieldAlert, Swords, X } from 'lucide-react';
 import {
+  getScenarioMissions,
+  MISSIONS_PER_SCENARIO,
   SCENARIO_DATABASE,
   SCENARIO_ORGANIZATIONS,
   ScenarioCategoryKey,
@@ -27,6 +29,7 @@ export function ScenarioModal({
   const [selectedCat, setSelectedCat] = useState<ScenarioCategoryKey | 'ALL'>('ALL');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
+  const [missionPage, setMissionPage] = useState(0);
   const [inspectId, setInspectId] = useState<string>(SCENARIO_DATABASE[0].id);
 
   const filtered = useMemo(() => {
@@ -57,6 +60,12 @@ export function ScenarioModal({
     [inspectId],
   );
 
+  const inspectedMissions = useMemo(() => getScenarioMissions(inspected.id), [inspected.id]);
+  const missionPageItems = useMemo(
+    () => inspectedMissions.slice(missionPage * 20, (missionPage + 1) * 20),
+    [inspectedMissions, missionPage],
+  );
+
   const completedSet = useMemo(() => new Set(completedScenarioIds), [completedScenarioIds]);
 
   if (!open) return null;
@@ -70,10 +79,10 @@ export function ScenarioModal({
             <Flag className="w-5 h-5 text-amber-400" />
             <div>
               <h2 className="font-display text-base font-bold text-white">
-                1.000 Kịch Bản Chiến Đấu Tập Thể Độc Bản
+                1.000 Kịch Bản × {MISSIONS_PER_SCENARIO} Nhiệm Vụ Cốt Truyện Độc Bản
               </h2>
               <p className="text-xs text-slate-400">
-                30 Địa Hình × 10 Thể Thức Tổ Chức × 12 Lối Di Chuyển × 10 Mục Tiêu · Hoàn Thành:{' '}
+                200.000 Nhiệm Vụ Dẫn Chuyện · Tường Thành Trước Boss · Hoàn Thành:{' '}
                 {completedSet.size}/1.000
               </p>
             </div>
@@ -154,11 +163,18 @@ export function ScenarioModal({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {s.id} · {s.categoryLabel}
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-white truncate">
+                            {s.id} · {s.categoryLabel}
+                          </span>
+                          {s.wallFirstSiege && (
+                            <span className="px-1 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-[9px] font-bold text-rose-200 shrink-0">
+                              Tường Thành
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-amber-200/90 truncate mt-0.5">
-                          {s.terrain.nameVi}
+                          {s.terrain.nameVi} · {s.missionsCount} NV
                         </div>
                       </div>
                       <button
@@ -263,11 +279,60 @@ export function ScenarioModal({
                   </ul>
                 </div>
 
-                <div className="flex items-center justify-between rounded-lg bg-[#0b101b] border border-white/10 px-3 py-2 font-mono-tabular">
+                  <div className="flex items-center justify-between rounded-lg bg-[#0b101b] border border-white/10 px-3 py-2 font-mono-tabular">
                   <span className="text-slate-300">Boss Tham Chiến: {inspected.featuredBossName}</span>
                   <span className="text-amber-300 font-bold">
                     +{inspected.rewardGold} Vàng · +{inspected.rewardEssence} Tinh Hoa
                   </span>
+                </div>
+
+                {inspected.wallFirstSiege && (
+                  <div className="rounded-lg bg-rose-950/40 border border-rose-400/45 px-3 py-2 text-[11px] text-rose-200">
+                    <span className="font-bold">Công Thành Chiến Trước Boss:</span> Tường Thành Chiến Lược xuất hiện trước; chỉ sau khi phá vỡ Tường Thành thì Boss khổng lồ mới xuất trận.
+                  </div>
+                )}
+
+                <div className="rounded-lg bg-[#0b101b] border border-white/10 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-amber-300">
+                      Chuỗi {inspectedMissions.length} Nhiệm Vụ Cốt Truyện
+                    </span>
+                    <div className="flex items-center gap-1 font-mono-tabular text-[10px]">
+                      <button
+                        disabled={missionPage === 0}
+                        onClick={() => setMissionPage((p) => Math.max(0, p - 1))}
+                        className="px-1.5 py-0.5 rounded bg-white/10 disabled:opacity-40"
+                      >
+                        &lt;
+                      </button>
+                      <span className="text-slate-300">
+                        {missionPage * 20 + 1}–{Math.min(inspectedMissions.length, (missionPage + 1) * 20)}
+                      </span>
+                      <button
+                        disabled={(missionPage + 1) * 20 >= inspectedMissions.length}
+                        onClick={() => setMissionPage((p) => p + 1)}
+                        className="px-1.5 py-0.5 rounded bg-white/10 disabled:opacity-40"
+                      >
+                        &gt;
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                    {missionPageItems.map((m) => (
+                      <div
+                        key={m.missionNumber}
+                        className="rounded border border-white/5 bg-[#121928] px-2 py-1 text-[10px] flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-100 truncate">{m.titleVi}</div>
+                          <div className="text-slate-400 truncate">{m.objectiveVi}</div>
+                        </div>
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono-tabular">
+                          {m.stageLabel}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>

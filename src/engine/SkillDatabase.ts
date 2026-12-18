@@ -53,14 +53,14 @@ export interface SkillConfig extends SkillArchetype {
 
 const CATALOG_220 = ensureSkillCatalog220();
 
-export const SKILLS_PER_CHARACTER = CATALOG_220.length; // 220+ unique skills per hero
+export const SKILLS_PER_CHARACTER = CATALOG_220.length; // 1020+ unique skills per hero (including 800+ forward ranged Chuong skills)
 export const TOTAL_SKILLS_COUNT = CHARACTER_DATABASE.length * SKILLS_PER_CHARACTER;
 
 // Preserves original quickbar slots 1..60 while exposing 9-stage Ultimates and 220+ skills
 export const SKILL_GROUPS: Array<{ key: SkillGroupKey; label: string; slots: number[] }> = [
   { key: 'core', label: 'Đơn & Cận Chiến (1–30)', slots: [2, 8, 14, 18, 25, 30] },
   { key: 'elemental', label: 'Nguyên Tố AOE (31–70)', slots: [31, 32, 33, 34, 35, 36] },
-  { key: 'spacetime', label: 'Di Chuyển & Khống Chế', slots: [136, 142, 201, 202, 119, 125] },
+  { key: 'spacetime', label: 'Thân Pháp & Khống Chế', slots: [136, 142, 201, 202, 119, 125] },
   { key: 'martial', label: 'Nội Công & Hộ Thể', slots: [181, 184, 190, 117, 122, 200] },
   { key: 'summon', label: 'Triệu Hồi & Biến Thân', slots: [71, 72, 75, 86, 96, 97] },
   { key: 'ultimate', label: 'Tối Thượng 9 Giai Đoạn', slots: [151, 152, 154, 155, 160, 180] },

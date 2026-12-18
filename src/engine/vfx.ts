@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GraphicsQuality } from '../types/game';
-import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
+import { ENGINE_TUNING_100, getVfxIntensity } from './UpgradeCatalog100';
 
 interface ParticleSlot {
   active: boolean;
@@ -105,6 +105,7 @@ interface StreakMeshSlot {
 
 interface ProjectileSlot {
   mesh: THREE.Mesh;
+  bladeMesh: THREE.Mesh;
   streak: StreakMeshSlot;
   active: boolean;
   vx: number;
@@ -122,6 +123,13 @@ interface ProjectileSlot {
   knockback: number;
   radius: number;
   colorHex: number;
+  mode: 'bolt' | 'homing_weapon' | 'boomerang_weapon' | 'orbit_weapon';
+  targetId: string;
+  turnRate: number;
+  returning: boolean;
+  traveled: number;
+  maxRange: number;
+  speed: number;
 }
 
 interface LightFlashSlot {
@@ -644,15 +652,22 @@ export class VfxSystem {
     }
 
     const projGeo = new THREE.IcosahedronGeometry(0.36, 1);
-    this.geosToDispose.push(projGeo);
+    const bladeProjGeo = new THREE.OctahedronGeometry(0.68, 0);
+    bladeProjGeo.scale(0.35, 1.9, 0.14);
+    this.geosToDispose.push(projGeo, bladeProjGeo);
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const mat = new THREE.MeshBasicMaterial({ color: 0xff6b2b });
       this.matsToDispose.push(mat);
       const mesh = new THREE.Mesh(projGeo, mat);
+      const bladeMesh = new THREE.Mesh(bladeProjGeo, mat);
+      bladeMesh.rotation.x = Math.PI * 0.5;
+      bladeMesh.visible = false;
+      mesh.add(bladeMesh);
       mesh.visible = false;
       this.group.add(mesh);
       this.projectiles.push({
         mesh,
+        bladeMesh,
         streak: this.createStreakSlot(),
         active: false,
         vx: 0,
@@ -670,6 +685,13 @@ export class VfxSystem {
         knockback: 3.0,
         radius: 0.6,
         colorHex: 0xff6b2b,
+        mode: 'bolt',
+        targetId: '',
+        turnRate: 0,
+        returning: false,
+        traveled: 0,
+        maxRange: 26,
+        speed: 30,
       });
     }
 
@@ -1086,15 +1108,15 @@ export class VfxSystem {
     this.quality = q;
     const base =
       q === 'low'
-        ? 320
+        ? 220
         : q === 'medium'
-          ? 640
+          ? 420
           : q === 'high'
-            ? 950
+            ? 640
             : q === 'ultra'
-              ? 1200
+              ? 1000
               : MAX_PARTICLES;
-    this.activeParticleBudget = this.isSoftwareGl ? Math.min(base, 540) : base;
+    this.activeParticleBudget = this.isSoftwareGl ? Math.min(base, 420) : base;
   }
 
   public setEnvironmentImpactCallback(cb: (x: number, y: number, z: number, radius: number) => void) {
@@ -1568,6 +1590,91 @@ export class VfxSystem {
     slot.group.visible = true;
   }
 
+  public spawnIllusoryDashClones(
+    sx: number,
+    sy: number,
+    sz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    yaw: number,
+    colorHex: number,
+    count = 3,
+  ) {
+    const steps = Math.max(2, Math.min(5, count));
+    for (let i = 0; i < steps; i++) {
+      const f = (i + 0.35) / (steps + 0.4);
+      const px = THREE.MathUtils.lerp(sx, tx, f);
+      const py = THREE.MathUtils.lerp(sy, ty, f);
+      const pz = THREE.MathUtils.lerp(sz, tz, f);
+      this.spawnAfterimage(px, py, pz, yaw, colorHex);
+    }
+  }
+
+  public spawnSpiralStreams(
+    sx: number,
+    sy: number,
+    sz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    colorA: number,
+    colorB = 0x67e8f9,
+    turns = 2.0,
+    radius = 1.45,
+  ) {
+    const segs = 6;
+    const dx = tx - sx;
+    const dz = tz - sz;
+    const len = Math.max(0.5, Math.hypot(dx, dz));
+    const rx = -dz / len;
+    const rz = dx / len;
+    let prevAX = sx;
+    let prevAY = sy + 1.1;
+    let prevAZ = sz;
+    let prevBX = sx;
+    let prevBY = sy + 1.1;
+    let prevBZ = sz;
+    for (let i = 1; i <= segs; i++) {
+      const t = i / segs;
+      const env = Math.sin(t * Math.PI) * radius;
+      const ang = t * Math.PI * 2 * turns;
+      const cx = THREE.MathUtils.lerp(sx, tx, t);
+      const cy = THREE.MathUtils.lerp(sy + 1.1, ty + 1.1, t);
+      const cz = THREE.MathUtils.lerp(sz, tz, t);
+      const ax = cx + rx * Math.cos(ang) * env;
+      const ay = cy + Math.sin(ang) * env * 0.72;
+      const az = cz + rz * Math.cos(ang) * env;
+      const bx = cx - rx * Math.cos(ang) * env;
+      const by = cy - Math.sin(ang) * env * 0.72;
+      const bz = cz - rz * Math.cos(ang) * env;
+      this.spawnBeamStreak(prevAX, prevAY, prevAZ, ax, ay, az, colorA, 0.78, 0.34);
+      this.spawnBeamStreak(prevBX, prevBY, prevBZ, bx, by, bz, colorB, 0.72, 0.34);
+      prevAX = ax; prevAY = ay; prevAZ = az;
+      prevBX = bx; prevBY = by; prevBZ = bz;
+    }
+  }
+
+  public spawnOrbitingSwordVolley(
+    cx: number,
+    cy: number,
+    cz: number,
+    colorHex: number,
+    count = 6,
+    radius = 4.2,
+  ) {
+    const swords = Math.max(3, Math.min(8, count));
+    for (let i = 0; i < swords; i++) {
+      const ang = (i / swords) * Math.PI * 2;
+      const ox = cx + Math.cos(ang) * radius;
+      const oz = cz + Math.sin(ang) * radius;
+      this.spawnSlashArc(ox, cy + 0.5 + (i % 2) * 0.45, oz, ang + Math.PI * 0.5, 0.35, colorHex, 0.95, 2.8, 12, 0.44);
+      if (i % 2 === 0) {
+        this.spawnMeteor(ox, cy, oz, colorHex, true);
+      }
+    }
+  }
+
   public spawnChiExplosion(x: number, y: number, z: number, colorHex: number, radius: number) {
     this.spawnShockwave(x, y, z, colorHex, 0.5, radius * 1.25, 0.5);
     this.spawnShockwave(x, y + 0.18, z, colorHex, 0.32, radius * 0.85, 0.35);
@@ -1669,10 +1776,18 @@ export class VfxSystem {
     ownerId = '',
     team: 'teamA' | 'teamB' | 'monster' = fromEnemy ? 'monster' : 'teamA',
     knockback = 3.2,
+    opts?: {
+      mode?: 'bolt' | 'homing_weapon' | 'boomerang_weapon' | 'orbit_weapon';
+      targetId?: string;
+      turnRate?: number;
+      maxRange?: number;
+    },
   ) {
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const pr = this.projectiles[i];
       if (!pr.active) {
+        const mode = opts?.mode || 'bolt';
+        const spd = Math.max(8, Math.hypot(vx, vy, vz));
         pr.active = true;
         pr.mesh.position.set(x, y, z);
         pr.prevX = x;
@@ -1681,19 +1796,29 @@ export class VfxSystem {
         pr.vx = vx;
         pr.vy = vy;
         pr.vz = vz;
-        pr.life = 2.6;
+        pr.life = mode === 'bolt' ? 2.6 : 3.2;
         pr.damage = damage;
         pr.fromEnemy = fromEnemy;
         pr.ownerId = ownerId;
         pr.team = team;
         pr.knockback = knockback;
         pr.colorHex = colorHex;
+        pr.mode = mode;
+        pr.targetId = opts?.targetId || '';
+        pr.turnRate = opts?.turnRate ?? (mode === 'bolt' ? 0 : 9.0);
+        pr.returning = false;
+        pr.traveled = 0;
+        pr.maxRange = opts?.maxRange ?? 24;
+        pr.speed = spd;
+        pr.radius = mode === 'bolt' ? 0.6 : 1.05;
+        pr.bladeMesh.visible = mode !== 'bolt';
+        pr.mesh.scale.setScalar(mode === 'bolt' ? 1.0 : 1.35);
         (pr.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
         pr.mesh.visible = true;
 
         pr.streak.active = true;
         pr.streak.color.setHex(colorHex);
-        pr.streak.width = 1.08;
+        pr.streak.width = mode === 'bolt' ? 1.08 : 1.45;
         pr.streak.tail.set(x - vx * 0.08, y - vy * 0.08, z - vz * 0.08);
         pr.streak.head.set(x, y, z);
         pr.streak.mesh.visible = true;
@@ -1756,11 +1881,17 @@ export class VfxSystem {
     }
   }
 
-  public update(dt: number, cameraPos?: THREE.Vector3, elapsed = 0) {
+  public update(
+    dt: number,
+    cameraPos?: THREE.Vector3,
+    elapsed = 0,
+    targetLookup?: (id: string) => THREE.Vector3 | null,
+  ) {
     const camPos = cameraPos || this._fallbackCam;
+    const vfxScale = getVfxIntensity();
 
-    // 0. Ambient Floating Spirit Embers (updated every 2nd frame for low CPU overhead)
-    this.ambientFrameSkip = (this.ambientFrameSkip + 1) & 1;
+    // 0. Ambient Floating Spirit Embers (updated every 3rd frame for low CPU overhead)
+    this.ambientFrameSkip = (this.ambientFrameSkip + 1) % 3;
     if (this.ambientFrameSkip === 0) {
       for (let i = 0; i < AMBIENT_EMBERS; i++) {
         const s = this.ambientSeeds[i];
@@ -1778,7 +1909,8 @@ export class VfxSystem {
     // 1. Update Instanced Particles
     let anyParticle = false;
     let activeCount = 0;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
+    const loopLimit = Math.min(MAX_PARTICLES, Math.max(this.activeParticleBudget, 680));
+    for (let i = 0; i < loopLimit; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
       anyParticle = true;
@@ -1819,7 +1951,7 @@ export class VfxSystem {
 
       this.pColor
         .copy(p.color)
-        .multiplyScalar(ENGINE_TUNING_100.vfxHdr.particleBaseGain + t * ENGINE_TUNING_100.vfxHdr.particleLifeGain);
+        .multiplyScalar((ENGINE_TUNING_100.vfxHdr.particleBaseGain + t * ENGINE_TUNING_100.vfxHdr.particleLifeGain) * vfxScale);
       this.particleInst.setColorAt(i, this.pColor);
     }
     this.activeParticleCount = activeCount;
@@ -1843,7 +1975,7 @@ export class VfxSystem {
         const ease = 1 - Math.pow(1 - t, 3);
         const s = THREE.MathUtils.lerp(sw.startScale, sw.endScale, ease);
         sw.mesh.scale.setScalar(s);
-        (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.shockwaveOpacity;
+        (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.shockwaveOpacity * vfxScale;
       }
     }
 
@@ -1893,7 +2025,7 @@ export class VfxSystem {
         s.mesh.position.z += s.vz * dt;
         const sc = THREE.MathUtils.lerp(s.startScale, s.endScale, 1 - Math.pow(1 - t, 2));
         s.mesh.scale.setScalar(sc);
-        s.mat.opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.slashArcOpacity;
+        s.mat.opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.slashArcOpacity * vfxScale;
       }
     }
 
@@ -1941,11 +2073,11 @@ export class VfxSystem {
         s.mesh.visible = false;
       } else {
         const alpha = s.life / s.maxLife;
-        this.updateStreakGeometry(s, camPos, alpha * ENGINE_TUNING_100.vfxHdr.beamStreakIntensity);
+        this.updateStreakGeometry(s, camPos, alpha * ENGINE_TUNING_100.vfxHdr.beamStreakIntensity * vfxScale);
       }
     }
 
-    // 9. Projectiles + Camera-Facing Glowing Energy Tails
+    // 9. Projectiles + Chasing Homing/Boomerang Flying Weapons + Camera-Facing Glowing Energy Tails
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const pr = this.projectiles[i];
       if (!pr.active) {
@@ -1960,11 +2092,53 @@ export class VfxSystem {
         pr.streak.mesh.visible = false;
         continue;
       }
-      pr.mesh.position.x += pr.vx * dt;
-      pr.mesh.position.y += pr.vy * dt;
-      pr.mesh.position.z += pr.vz * dt;
-      pr.mesh.rotation.x += dt * 8;
-      pr.mesh.rotation.y += dt * 6;
+
+      // Chasing steering for Homing & Boomerang flying weapons
+      if (pr.mode === 'homing_weapon' || pr.mode === 'boomerang_weapon') {
+        const chaseId = pr.returning ? pr.ownerId : pr.targetId;
+        const goal = chaseId && targetLookup ? targetLookup(chaseId) : null;
+        if (goal) {
+          const dx = goal.x - pr.mesh.position.x;
+          const dy = goal.y + 1.25 - pr.mesh.position.y;
+          const dz = goal.z - pr.mesh.position.z;
+          const dist = Math.hypot(dx, dy, dz);
+          if (pr.returning && dist < 1.8) {
+            pr.active = false;
+            pr.mesh.visible = false;
+            pr.streak.active = false;
+            pr.streak.mesh.visible = false;
+            continue;
+          }
+          if (dist > 0.2) {
+            const steerRate = Math.min(1, pr.turnRate * dt);
+            const desVx = (dx / dist) * pr.speed;
+            const desVy = (dy / dist) * pr.speed;
+            const desVz = (dz / dist) * pr.speed;
+            pr.vx = THREE.MathUtils.lerp(pr.vx, desVx, steerRate);
+            pr.vy = THREE.MathUtils.lerp(pr.vy, desVy, steerRate);
+            pr.vz = THREE.MathUtils.lerp(pr.vz, desVz, steerRate);
+          }
+        }
+        if (pr.mode === 'boomerang_weapon' && !pr.returning && pr.traveled >= pr.maxRange * 0.65) {
+          pr.returning = true;
+        }
+      }
+
+      const stepDx = pr.vx * dt;
+      const stepDy = pr.vy * dt;
+      const stepDz = pr.vz * dt;
+      pr.mesh.position.x += stepDx;
+      pr.mesh.position.y += stepDy;
+      pr.mesh.position.z += stepDz;
+      pr.traveled += Math.hypot(stepDx, stepDy, stepDz);
+
+      if (pr.mode !== 'bolt') {
+        pr.mesh.rotation.y += dt * 18;
+        pr.mesh.rotation.z += dt * 9;
+      } else {
+        pr.mesh.rotation.x += dt * 8;
+        pr.mesh.rotation.y += dt * 6;
+      }
 
       pr.streak.head.copy(pr.mesh.position);
       pr.streak.tail.set(
@@ -1972,7 +2146,7 @@ export class VfxSystem {
         pr.mesh.position.y - pr.vy * 0.14,
         pr.mesh.position.z - pr.vz * 0.14,
       );
-      this.updateStreakGeometry(pr.streak, camPos, ENGINE_TUNING_100.vfxHdr.projectileStreakIntensity);
+      this.updateStreakGeometry(pr.streak, camPos, ENGINE_TUNING_100.vfxHdr.projectileStreakIntensity * vfxScale);
     }
 
     // 10. Lightning Lines
@@ -2086,7 +2260,7 @@ export class VfxSystem {
         const fade = 1 - Math.max(0, (t - 0.65) / 0.35);
         v.group.scale.set(v.radius * grow, v.height * grow, v.radius * grow);
         for (let m = 0; m < v.mats.length; m++) {
-          v.mats[m].opacity = ENGINE_TUNING_100.vfxHdr.vortexOpacity * fade;
+          v.mats[m].opacity = ENGINE_TUNING_100.vfxHdr.vortexOpacity * fade * vfxScale;
         }
       }
     }
@@ -2139,8 +2313,8 @@ export class VfxSystem {
         p.group.rotation.z += dt * 4.2;
         const sc = t < 0.25 ? t / 0.25 : 1 - Math.max(0, (t - 0.7) / 0.3);
         p.group.scale.setScalar(Math.max(0.05, p.radius * sc));
-        p.ringMat.opacity = ENGINE_TUNING_100.vfxHdr.portalRingOpacity * sc;
-        p.discMat.opacity = 0.38 * sc;
+        p.ringMat.opacity = ENGINE_TUNING_100.vfxHdr.portalRingOpacity * sc * vfxScale;
+        p.discMat.opacity = 0.32 * sc * vfxScale;
       }
     }
 
@@ -2157,7 +2331,7 @@ export class VfxSystem {
         const expand = Math.min(1, t * 4.5);
         d.mesh.scale.setScalar(d.radius * expand);
         d.mesh.rotation.y += dt * 0.65;
-        d.mat.opacity = 0.48 * (1 - Math.max(0, (t - 0.65) / 0.35));
+        d.mat.opacity = 0.42 * vfxScale * (1 - Math.max(0, (t - 0.65) / 0.35));
       }
     }
 
@@ -2171,7 +2345,7 @@ export class VfxSystem {
         a.active = false;
         a.group.visible = false;
       } else {
-        a.mat.opacity = 0.55 * (1 - t);
+        a.mat.opacity = 0.48 * vfxScale * (1 - t);
       }
     }
   }

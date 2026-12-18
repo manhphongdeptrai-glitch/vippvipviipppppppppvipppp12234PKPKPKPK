@@ -21,6 +21,8 @@ export type BossAnimState =
   | 'hit_reaction'
   | 'stagger'
   | 'knockback'
+  | 'knockdown'
+  | 'get_up'
   | 'transform'
   | 'death';
 
@@ -86,8 +88,10 @@ export const BOSS_ANIM_CURVES: Record<BossAnimState, BossAnimCurve> = {
   enrage: { state: 'enrage', durationSec: 1.5, torsoPitch: -0.32, wingFlapFreq: 11.0, wingFlapAmp: 0.72, auraIntensity: 4.5 },
   hurt: { state: 'hurt', durationSec: 0.25, torsoPitch: -0.22, wingFlapFreq: 6.0, wingFlapAmp: 0.4, auraIntensity: 4.0 },
   hit_reaction: { state: 'hit_reaction', durationSec: 0.32, torsoPitch: -0.24, wingFlapFreq: 6.5, wingFlapAmp: 0.44, auraIntensity: 3.8 },
-  stagger: { state: 'stagger', durationSec: 0.65, torsoPitch: -0.3, wingFlapFreq: 4.0, wingFlapAmp: 0.25, auraIntensity: 3.2 },
-  knockback: { state: 'knockback', durationSec: 0.55, torsoPitch: -0.38, wingFlapFreq: 7.2, wingFlapAmp: 0.5, auraIntensity: 3.4 },
-  transform: { state: 'transform', durationSec: 1.8, torsoPitch: -0.38, wingFlapFreq: 13.0, wingFlapAmp: 0.85, auraIntensity: 5.5 },
+  stagger: { state: 'stagger', durationSec: 0.65, torsoPitch: -0.3, wingFlapFreq: 4.0, wingFlapAmp: 0.25, auraIntensity: 2.6 },
+  knockback: { state: 'knockback', durationSec: 0.55, torsoPitch: -0.38, wingFlapFreq: 7.2, wingFlapAmp: 0.5, auraIntensity: 2.8 },
+  knockdown: { state: 'knockdown', durationSec: 0.78, torsoPitch: -0.95, wingFlapFreq: 2.0, wingFlapAmp: 0.14, auraIntensity: 2.1 },
+  get_up: { state: 'get_up', durationSec: 0.56, torsoPitch: 0.34, wingFlapFreq: 5.5, wingFlapAmp: 0.42, auraIntensity: 3.1 },
+  transform: { state: 'transform', durationSec: 1.8, torsoPitch: -0.38, wingFlapFreq: 13.0, wingFlapAmp: 0.85, auraIntensity: 3.8 },
   death: { state: 'death', durationSec: 1.4, torsoPitch: 1.35, wingFlapFreq: 0.5, wingFlapAmp: 0.05, auraIntensity: 0.2 },
 };

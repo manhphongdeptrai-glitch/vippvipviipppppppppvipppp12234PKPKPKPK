@@ -3,6 +3,21 @@ import { BOSS_ANIM_CURVES, BossAnimState } from './AnimationDatabase';
 import { BossDefinition } from './BossDatabase';
 import { ProceduralTextureSet } from './textures';
 
+export type BossHitZone = 'head' | 'body' | 'legs' | 'armor';
+
+export interface BossHitboxZone {
+  zone: BossHitZone;
+  pos: THREE.Vector3;
+  radius: number;
+}
+
+export interface BossWorldHitboxes {
+  head: BossHitboxZone;
+  body: BossHitboxZone;
+  legs: BossHitboxZone;
+  armor: BossHitboxZone;
+}
+
 export interface BossRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -15,6 +30,9 @@ export interface BossRig {
   segments: THREE.Object3D[];
   orbs: THREE.Object3D[];
   weaponPivot?: THREE.Object3D;
+  headHeightLocal: number;
+  getHeadWorldPos: (out: THREE.Vector3) => THREE.Vector3;
+  getHitboxesWorld: (out?: BossWorldHitboxes) => BossWorldHitboxes;
   auraRing: THREE.Mesh;
   coreMat: THREE.MeshStandardMaterial;
   primaryMat: THREE.MeshStandardMaterial;
@@ -22,7 +40,7 @@ export interface BossRig {
   membraneMat: THREE.MeshStandardMaterial;
   applyPhaseTransform: (phase: 1 | 2 | 3) => void;
   setLodTier: (tier: 'high' | 'medium' | 'low') => void;
-  triggerHitImpulse: (pitchImpulse: number, rollImpulse: number) => void;
+  triggerHitImpulse: (pitchImpulse: number, rollImpulse: number, yawImpulse?: number) => void;
   updateAnimation: (
     dt: number,
     elapsed: number,
@@ -272,8 +290,8 @@ export function createBossRig(
     }),
   );
 
-  // Scale normalization from real-world meters (6m..13.8m bosses feel genuinely colossal vs 1.8m heroes)
-  const scaleFactor = THREE.MathUtils.clamp(boss.anatomy.heightMeters / 6.2, 0.92, 2.2);
+  // Scale normalization: colossal 16m..34m towering Bosses dwarfing 3m heroes with giant visible weapons
+  const scaleFactor = THREE.MathUtils.clamp(boss.anatomy.heightMeters / 3.0, 4.6, 8.8);
   const [tx, ty, tz] = boss.anatomy.torsoRatio;
   const [lx, ly] = boss.anatomy.limbRatio;
 
@@ -774,70 +792,83 @@ export function createBossRig(
     limbs.push(weaponPivot);
     lowerLimbs.push(elbowR);
 
-    // Sculpted Weapon Rig Attachment (Zero BoxGeometry!)
+    // Sculpted Colossal Weapon Rig Attachment (1.8x giant scale, Zero BoxGeometry!)
     const wRig = boss.anatomy.weaponRig;
-    const handY = -1.52 * ly;
-    if (wRig === 'energy_greatsword') {
-      const blade = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(3.4, 0.42, 0.1)), coreMat);
-      blade.position.set(0, handY, 0.2);
+    const handY = -1.55 * ly;
+    if (wRig === 'crimson_cleaver') {
+      const haft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 5.2, 8)), primaryMat);
+      haft.rotation.x = Math.PI / 2;
+      haft.position.set(0, handY, 2.0);
+      const axeBlade = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(2.8, 1.75, 0.22)), coreMat);
+      axeBlade.position.set(0, handY + 0.95, 3.4);
+      axeBlade.rotation.x = Math.PI * 0.65;
+      weaponPivot.add(haft, axeBlade);
+    } else if (wRig === 'abyssal_scythe') {
+      const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.12, 6.2, 8)), secondaryMat);
+      pole.rotation.x = Math.PI / 2;
+      pole.position.set(0, handY, 2.4);
+      const crescent = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(3.6, 1.0, 0.16)), coreMat);
+      crescent.position.set(0, handY + 0.15, 4.9);
+      crescent.rotation.x = -0.55;
+      crescent.rotation.z = 0.2;
+      weaponPivot.add(pole, crescent);
+    } else if (wRig === 'astral_trident') {
+      const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.12, 6.4, 8)), secondaryMat);
+      pole.rotation.x = Math.PI / 2;
+      pole.position.set(0, handY, 2.5);
+      for (const pOff of [-0.48, 0, 0.48]) {
+        const prong = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(1.85, 0.26, 0.1)), coreMat);
+        prong.rotation.x = Math.PI / 2;
+        prong.position.set(pOff, handY, 5.4);
+        weaponPivot.add(prong);
+      }
+      weaponPivot.add(pole);
+    } else if (wRig === 'orbital_cannon') {
+      const barrel = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.42, 0.58, 4.4, 10)), secondaryMat);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, handY + 0.08, 2.15);
+      const muzzle = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.5, 0.11, 8, 16)), coreMat);
+      muzzle.position.set(0, handY + 0.08, 4.35);
+      weaponPivot.add(barrel, muzzle);
+    } else if (wRig === 'rune_pillar') {
+      const pillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.54, 0.42, 5.6, 8)), secondaryMat);
+      pillar.rotation.x = Math.PI / 2;
+      pillar.position.set(0, handY, 2.2);
+      const top = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.95, 1)), coreMat);
+      top.position.set(0, handY, 4.9);
+      weaponPivot.add(pillar, top);
+    } else {
+      const blade = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(6.4, 0.85, 0.18)), coreMat);
+      blade.position.set(0, handY, 0.3);
       blade.rotation.x = Math.PI / 2;
       const guard = new THREE.Mesh(
         trackGeo(
           buildTaperedCurveGeo(
-            [new THREE.Vector3(-0.62, 0.1, 0), new THREE.Vector3(0, -0.08, 0.08), new THREE.Vector3(0.62, 0.1, 0)],
-            0.09,
-            0.09,
+            [new THREE.Vector3(-1.1, 0.16, 0), new THREE.Vector3(0, -0.14, 0.14), new THREE.Vector3(1.1, 0.16, 0)],
+            0.16,
+            0.16,
             10,
             6,
           ),
         ),
         secondaryMat,
       );
-      guard.position.set(0, handY, 0.2);
+      guard.position.set(0, handY, 0.3);
       weaponPivot.add(blade, guard);
-    } else if (wRig === 'crimson_cleaver') {
-      const haft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.085, 0.085, 2.8, 8)), primaryMat);
-      haft.rotation.x = Math.PI / 2;
-      haft.position.set(0, handY, 1.05);
-      const axeBlade = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(1.45, 0.95, 0.14)), coreMat);
-      axeBlade.position.set(0, handY + 0.55, 1.9);
-      axeBlade.rotation.x = Math.PI * 0.65;
-      weaponPivot.add(haft, axeBlade);
-    } else if (wRig === 'abyssal_scythe') {
-      const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.075, 0.075, 3.3, 8)), secondaryMat);
-      pole.rotation.x = Math.PI / 2;
-      pole.position.set(0, handY, 1.25);
-      const crescent = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(1.9, 0.55, 0.1)), coreMat);
-      crescent.position.set(0, handY + 0.1, 2.6);
-      crescent.rotation.x = -0.55;
-      crescent.rotation.z = 0.2;
-      weaponPivot.add(pole, crescent);
-    } else if (wRig === 'astral_trident') {
-      const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.075, 0.075, 3.4, 8)), secondaryMat);
-      pole.rotation.x = Math.PI / 2;
-      pole.position.set(0, handY, 1.3);
-      for (const pOff of [-0.28, 0, 0.28]) {
-        const prong = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(0.95, 0.14, 0.06)), coreMat);
-        prong.rotation.x = Math.PI / 2;
-        prong.position.set(pOff, handY, 2.85);
-        weaponPivot.add(prong);
-      }
-      weaponPivot.add(pole);
-    } else if (wRig === 'orbital_cannon') {
-      const barrel = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.34, 2.4, 12)), secondaryMat);
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, handY + 0.05, 1.15);
-      const muzzle = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.28, 0.065, 8, 16)), coreMat);
-      muzzle.position.set(0, handY + 0.05, 2.35);
-      weaponPivot.add(barrel, muzzle);
-    } else if (wRig === 'rune_pillar') {
-      const pillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.24, 3.0, 8)), secondaryMat);
-      pillar.rotation.x = Math.PI / 2;
-      pillar.position.set(0, handY, 1.2);
-      const top = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.55, 1)), coreMat);
-      top.position.set(0, handY, 2.65);
-      weaponPivot.add(pillar, top);
     }
+  }
+
+  // Ensure non-humanoid colossal Bosses (dragons, beasts, serpents, spiders, monoliths) ALSO wield a giant floating/telekinetic weapon
+  if (!weaponPivot) {
+    weaponPivot = new THREE.Group();
+    weaponPivot.position.set(1.85 * tx, torsoY + 1.05, 0.55);
+    const giantBlade = new THREE.Mesh(trackGeo(buildCurvedBladeGeo(6.2, 0.92, 0.18)), coreMat);
+    giantBlade.rotation.x = Math.PI * 0.42;
+    const hilt = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.18, 1.8, 8)), secondaryMat);
+    hilt.position.set(0, -0.65, -0.45);
+    hilt.rotation.x = Math.PI * 0.42;
+    weaponPivot.add(giantBlade, hilt);
+    bodyGroup.add(weaponPivot);
   }
 
   // =========================================================================
@@ -1168,22 +1199,22 @@ export function createBossRig(
     root.scale.setScalar(scaleFactor * pCfg.scaleMultiplier);
     if (phase === 1) {
       coreMat.emissive.set(boss.coreColor);
-      coreMat.emissiveIntensity = 2.35;
-      auraMat.opacity = 0.55;
-      membraneMat.emissiveIntensity = 0.42;
+      coreMat.emissiveIntensity = 1.9;
+      auraMat.opacity = 0.48;
+      membraneMat.emissiveIntensity = 0.36;
     } else if (phase === 2) {
       coreMat.emissive.set(boss.secondaryColor);
-      coreMat.emissiveIntensity = 3.5;
-      secondaryMat.emissiveIntensity = 0.85;
-      membraneMat.emissiveIntensity = 0.9;
-      auraMat.opacity = 0.78;
+      coreMat.emissiveIntensity = 2.5;
+      secondaryMat.emissiveIntensity = 0.68;
+      membraneMat.emissiveIntensity = 0.72;
+      auraMat.opacity = 0.64;
     } else {
       coreMat.emissive.setHex(0xfacc15);
       coreMat.emissive.lerp(new THREE.Color(boss.coreColor), 0.55);
-      coreMat.emissiveIntensity = 4.9;
-      secondaryMat.emissiveIntensity = 1.45;
-      membraneMat.emissiveIntensity = 1.5;
-      auraMat.opacity = 0.95;
+      coreMat.emissiveIntensity = 3.2;
+      secondaryMat.emissiveIntensity = 1.05;
+      membraneMat.emissiveIntensity = 1.1;
+      auraMat.opacity = 0.76;
     }
   };
 
@@ -1240,18 +1271,22 @@ export function createBossRig(
       return;
     }
 
-    // Airborne & Stance Vertical Bob
+    // Airborne & Stance Vertical Bob (including Boss knockdown & braced get_up recovery)
     const baseHover =
-      arch === 'phoenix' || arch === 'elemental_monolith' || arch === 'chaos_deity'
-        ? 0.45 + Math.sin(elapsed * 3.1) * 0.24
-        : isFlyingState
-          ? (animState === 'takeoff' ? 1.65 : animState === 'fly' ? 1.35 + Math.sin(elapsed * 4.2) * 0.22 : 0.32)
-          : animState === 'knockback'
-            ? 0.42
-            : Math.abs(swing) * 0.1;
-    bodyGroup.position.y = THREE.MathUtils.damp(bodyGroup.position.y, baseHover, 10, dt);
+      animState === 'knockdown'
+        ? -0.52
+        : animState === 'get_up'
+          ? -0.18
+          : arch === 'phoenix' || arch === 'elemental_monolith' || arch === 'chaos_deity'
+            ? 0.45 + Math.sin(elapsed * 3.1) * 0.24
+            : isFlyingState
+              ? (animState === 'takeoff' ? 1.65 : animState === 'fly' ? 1.35 + Math.sin(elapsed * 4.2) * 0.22 : 0.32)
+              : animState === 'knockback'
+                ? 0.42
+                : Math.abs(swing) * 0.1;
+    bodyGroup.position.y = THREE.MathUtils.damp(bodyGroup.position.y, baseHover, animState === 'knockdown' ? 14 : 10, dt);
 
-    const staggerRoll = animState === 'stagger' ? Math.sin(elapsed * 16) * 0.18 : 0;
+    const staggerRoll = animState === 'stagger' ? Math.sin(elapsed * 16) * 0.18 : animState === 'knockdown' ? 0.36 : 0;
     const turnRoll = animState === 'turn' ? 0.18 : 0;
     bodyGroup.rotation.x = THREE.MathUtils.damp(bodyGroup.rotation.x, curve.torsoPitch + hitPitch, 11, dt);
     bodyGroup.rotation.y = THREE.MathUtils.damp(bodyGroup.rotation.y, hitYaw, 11, dt);
@@ -1354,6 +1389,46 @@ export function createBossRig(
     }
   };
 
+  const headHeightLocal = headBaseY + 0.3;
+  const getHeadWorldPos = (out: THREE.Vector3): THREE.Vector3 => {
+    if (heads.length > 0) {
+      root.updateMatrixWorld(true);
+      heads[0].getWorldPosition(out);
+      out.y += 0.35 * root.scale.y;
+      return out;
+    }
+    return out.copy(root.position).setY(root.position.y + headHeightLocal * root.scale.y);
+  };
+
+  const getHitboxesWorld = (out?: BossWorldHitboxes): BossWorldHitboxes => {
+    const target: BossWorldHitboxes = out ?? {
+      head: { zone: 'head', pos: new THREE.Vector3(), radius: 1 },
+      body: { zone: 'body', pos: new THREE.Vector3(), radius: 1 },
+      legs: { zone: 'legs', pos: new THREE.Vector3(), radius: 1 },
+      armor: { zone: 'armor', pos: new THREE.Vector3(), radius: 1 },
+    };
+    const sy = root.scale.y;
+    const widthRad = Math.max(2.6, boss.anatomy.widthMeters * 0.42);
+    getHeadWorldPos(target.head.pos);
+    target.head.radius = Math.max(2.2, 1.35 * sy);
+
+    target.body.pos.set(root.position.x, root.position.y + torsoY * sy, root.position.z);
+    target.body.radius = Math.max(3.2, widthRad * 0.88);
+
+    target.legs.pos.set(root.position.x, root.position.y + Math.max(1.2, torsoY * 0.38 * sy), root.position.z);
+    target.legs.radius = Math.max(3.0, widthRad * 0.82);
+
+    const fwdX = Math.sin(root.rotation.y);
+    const fwdZ = Math.cos(root.rotation.y);
+    target.armor.pos.set(
+      root.position.x + fwdX * (widthRad * 0.35),
+      root.position.y + (torsoY + 0.42 * ty) * sy,
+      root.position.z + fwdZ * (widthRad * 0.35),
+    );
+    target.armor.radius = Math.max(2.8, widthRad * 0.72);
+    return target;
+  };
+
   const dispose = () => {
     geosToDispose.forEach((g) => g.dispose());
     matsToDispose.forEach((m) => m.dispose());
@@ -1371,6 +1446,9 @@ export function createBossRig(
     segments,
     orbs,
     weaponPivot,
+    headHeightLocal,
+    getHeadWorldPos,
+    getHitboxesWorld,
     auraRing,
     coreMat,
     primaryMat,

@@ -5,6 +5,7 @@ import { SolidObstacle } from './environment';
 import { SkillEffectType } from './SkillDatabase';
 import { SpatialEntry, SpatialHashGrid } from './SpatialHashGrid';
 import { TerrainSystem } from './terrain';
+import { HERO_EXTERNAL_FORCE_ENABLED } from './UpgradeCatalog100';
 
 export type HitZone = 'head' | 'chest' | 'legs' | 'back' | 'overhead' | 'aoe';
 
@@ -107,6 +108,46 @@ export interface HitPhysicsResult {
   hitStunDuration: number;
   animOverride: HeroAnimState | null;
   voidPull: boolean;
+}
+
+export const ZERO_RAGDOLL_POSE: RagdollPoseOffset = Object.freeze({
+  pitch: 0,
+  roll: 0,
+  yaw: 0,
+  spineTwist: 0,
+  headSnap: 0,
+  kneeBuckle: 0,
+  hipDrop: 0,
+  armFlail: 0,
+  freezeStiff: 0,
+  shockJitter: 0,
+  knockdownFactor: 0,
+  getUpBlend: 0,
+});
+
+export function resetRagdollState(r: RagdollPhysicsState): void {
+  r.pitch = 0;
+  r.roll = 0;
+  r.yaw = 0;
+  r.spineTwist = 0;
+  r.headSnap = 0;
+  r.kneeBuckle = 0;
+  r.hipDrop = 0;
+  r.armFlail = 0;
+  r.velPitch = 0;
+  r.velRoll = 0;
+  r.velYaw = 0;
+  r.velSpineTwist = 0;
+  r.velHeadSnap = 0;
+  r.velKneeBuckle = 0;
+  r.knockdownTimer = 0;
+  r.getUpTimer = 0;
+  r.airJuggleCount = 0;
+  r.wallImpactCooldown = 0;
+  r.freezeStiffTimer = 0;
+  r.shockJitterTimer = 0;
+  r.wasLaunched = false;
+  r.recoveryPending = false;
 }
 
 export interface WallImpactEvent {
@@ -655,6 +696,7 @@ export interface CollidableFighter {
 export function resolveFighterCollisions<T extends CollidableFighter>(
   fighters: T[],
   grid: SpatialHashGrid<T>,
+  skipMomentumTransfer = !HERO_EXTERNAL_FORCE_ENABLED,
 ): number {
   grid.clear();
   for (let i = 0; i < fighters.length; i++) {
@@ -688,22 +730,24 @@ export function resolveFighterCollisions<T extends CollidableFighter>(
         b.pos.x += nx * overlap;
         b.pos.z += nz * overlap;
 
-        // Transfer momentum if one fighter is launched/knocked back fast into another
-        const relVx = a.vel.x - b.vel.x;
-        const relVz = a.vel.z - b.vel.z;
-        const impact = relVx * nx + relVz * nz;
-        if (impact > 4.2) {
-          b.vel.x += nx * impact * 0.48;
-          b.vel.z += nz * impact * 0.48;
-          a.vel.x -= nx * impact * 0.28;
-          a.vel.z -= nz * impact * 0.28;
-          if (b.ragdoll) {
-            b.ragdoll.velPitch -= impact * 0.8;
-            b.ragdoll.lastForceType = 'collision_reaction';
-          }
-          if (a.ragdoll) {
-            a.ragdoll.velPitch += impact * 0.5;
-            a.ragdoll.lastForceType = 'collision_reaction';
+        // Transfer kinetic knockback only when external Hero collision momentum is enabled
+        if (!skipMomentumTransfer) {
+          const relVx = a.vel.x - b.vel.x;
+          const relVz = a.vel.z - b.vel.z;
+          const impact = relVx * nx + relVz * nz;
+          if (impact > 4.2) {
+            b.vel.x += nx * impact * 0.48;
+            b.vel.z += nz * impact * 0.48;
+            a.vel.x -= nx * impact * 0.28;
+            a.vel.z -= nz * impact * 0.28;
+            if (b.ragdoll) {
+              b.ragdoll.velPitch -= impact * 0.8;
+              b.ragdoll.lastForceType = 'collision_reaction';
+            }
+            if (a.ragdoll) {
+              a.ragdoll.velPitch += impact * 0.5;
+              a.ragdoll.lastForceType = 'collision_reaction';
+            }
           }
         }
       }

@@ -66,6 +66,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
 }) => {
   const [tab, setTab] = useState<StudioTab>('crowd');
   const [quality, setQuality] = useState<GraphicsQuality>('high');
+  const [vfxIntensity, setVfxIntensityState] = useState<number>(0.78);
   const [particleStats, setParticleStats] = useState({ active: 0, budget: 950 });
   const [crowdCounts, setCrowdCounts] = useState({ heroes: 0, bosses: 0 });
   const [voiceTelemetry, setVoiceTelemetry] = useState<VoiceTelemetry | null>(null);
@@ -86,6 +87,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
     const syncNow = () => {
       const api = engine.getUpgradeStudioApi();
       setQuality(api.getQuality());
+      setVfxIntensityState(api.getVfxIntensity());
       setParticleStats(api.getParticleStats());
       setCrowdCounts(api.getCrowdCounts());
       setVoiceTelemetry(api.getVoiceTelemetry());
@@ -166,7 +168,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
     try {
       const rep = await api.runVerificationSuite();
       setQaReport(rep);
-      onToast(`Kiểm định 13 hệ thống: ${rep.passedCount}/${rep.totalCount} ĐẠT`);
+      onToast(`Kiểm định ${rep.totalCount} hạng mục: ${rep.passedCount}/${rep.totalCount} ĐẠT`);
     } finally {
       setRunningQa(false);
     }
@@ -250,6 +252,51 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       <div className="text-[10px] text-[#a89878] mt-0.5">{opt.note}</div>
                     </button>
                   ))}
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-[#8a7243]/35 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-bold text-[#f3d58a]">Độ Sáng Kỹ Năng (Chống Chói VFX)</span>
+                      <span className="ml-2 text-[#b9aa8a] font-mono-tabular">
+                        {Math.round(vfxIntensity * 100)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {[
+                        { label: 'Dịu Mắt 55%', val: 0.55 },
+                        { label: 'Cân Bằng 78%', val: 0.78 },
+                        { label: 'Rực Rỡ 105%', val: 1.05 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          onClick={() => {
+                            api.setVfxIntensity(preset.val);
+                            setVfxIntensityState(preset.val);
+                          }}
+                          className={`px-2 py-1 rounded border text-[11px] font-semibold ${
+                            Math.abs(vfxIntensity - preset.val) < 0.03
+                              ? 'bg-[#c8a55b] text-[#140f09] border-[#f3d58a]'
+                              : 'bg-[#1a1510] hover:bg-[#261e16] text-[#cbb88f] border-[#8a7243]/50'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={35}
+                    max={125}
+                    value={Math.round(vfxIntensity * 100)}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value) / 100;
+                      api.setVfxIntensity(nextVal);
+                      setVfxIntensityState(nextVal);
+                    }}
+                    className="w-full accent-amber-400"
+                  />
                 </div>
               </section>
 
@@ -678,9 +725,9 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-[#f3d58a]">Bộ Kiểm Định Tự Động 13 Hệ Thống AAA</h3>
+                  <h3 className="text-sm font-bold text-[#f3d58a]">Bộ Kiểm Định Tự Động 15 Hạng Mục AAA</h3>
                   <p className="text-xs text-[#b9aa8a]">
-                    Kiểm tra vật lý đa vùng, Foot IK, Zero-BoxGeometry Boss/Monster, 21 Pose Boss, SpatialHashGrid, 1000 Crowd, 5000 Giọng Tướng, BLV AI, A/V Sync &amp; 1000 Kịch bản.
+                    Kiểm tra phân tách vật lý Boss/Tướng, 500 vũ khí 3D khổng lồ, 23 pose Boss, cân bằng sáng VFX, Zero-BoxGeometry, SpatialHashGrid, 1000 Crowd, 5000 Giọng &amp; A/V Sync.
                   </p>
                 </div>
                 <button
@@ -689,7 +736,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-emerald-400/70 bg-emerald-800 hover:bg-emerald-700 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  {runningQa ? 'Đang kiểm định...' : 'Chạy Kiểm Định 13 Hệ Thống'}
+                  {runningQa ? 'Đang kiểm định...' : 'Chạy Kiểm Định 15 Hạng Mục'}
                 </button>
               </div>
 

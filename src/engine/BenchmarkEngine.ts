@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { applyHitPhysics, resolveFighterCollisions } from './CombatPhysics';
+import { applyHitPhysics, createRagdollState, resolveFighterCollisions } from './CombatPhysics';
 import { FighterRuntime } from './CombatSystem';
 import { CrowdInstancer } from './CrowdInstancer';
 import { SolidObstacle } from './environment';
@@ -183,11 +183,12 @@ export class BenchmarkEngine {
         }
 
         if (spec.physicsStress) {
+          const bossRagdollProbe = createRagdollState();
           for (let i = 0; i < Math.min(8, this.ctx.fighters.length); i++) {
             const ft = this.ctx.fighters[i];
             if (ft.dead) continue;
             tmpDir.set(Math.cos(f + i), 0, Math.sin(f + i)).normalize();
-            applyHitPhysics(ft.ragdoll, {
+            applyHitPhysics(bossRagdollProbe, {
               attackerPos: pPos,
               attackerWeapon: 'greatsword',
               victimPos: ft.pos,
@@ -200,7 +201,7 @@ export class BenchmarkEngine {
               effect: f % 4 === 0 ? 'airborne' : 'none',
               element: f % 2 === 0 ? 'lightning' : 'fire',
               isCrit: true,
-              immortalScale: 0.4,
+              immortalScale: 1.0,
             });
           }
         }

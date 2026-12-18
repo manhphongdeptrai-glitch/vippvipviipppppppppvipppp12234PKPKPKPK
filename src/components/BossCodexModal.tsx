@@ -70,10 +70,10 @@ export function BossCodexModal({
             <Skull className="w-5 h-5 text-rose-400" />
             <div>
               <h2 className="font-display text-base font-bold text-white">
-                Bách Khoa 100 Boss Huyền Thoại 3D
+                Bách Khoa 1.000 Boss Huyền Thoại 3D
               </h2>
               <p className="text-xs text-slate-400">
-                10 Chủng Loại × 10 Boss Độc Bản · Hình Thái 3 Giai Đoạn · Đã Hạ: {defeatedSet.size}/100
+                10 Chủng Loại × 100 Boss Độc Bản · Hình Thái 3 Giai Đoạn · Đã Hạ: {defeatedSet.size}/1.000
               </p>
             </div>
           </div>
@@ -130,7 +130,7 @@ export function BossCodexModal({
                       : 'bg-white/5 text-slate-300 hover:bg-white/10'
                   }`}
                 >
-                  Tất Cả (100)
+                  Tất Cả ({BOSS_DATABASE.length.toLocaleString('vi-VN')})
                 </button>
                 {ALL_BOSS_CATEGORIES.map((cat) => (
                   <button
@@ -267,9 +267,9 @@ export function BossCodexModal({
                   <div className="text-xs font-bold text-amber-300">{inspected.anatomy.weightTons} Tấn</div>
                 </div>
                 <div className="rounded-lg bg-[#0b101b] border border-white/10 p-2">
-                  <div className="text-[10px] text-slate-400">Cơ Thể 3D</div>
-                  <div className="text-xs font-bold text-rose-300">
-                    {inspected.anatomy.headCount}Đ · {inspected.anatomy.wingCount}C · {inspected.anatomy.tailCount}Đuôi
+                  <div className="text-[10px] text-slate-400">Cơ Thể &amp; Vũ Khí</div>
+                  <div className="text-xs font-bold text-rose-300 truncate">
+                    {inspected.anatomy.headCount}Đ · {inspected.anatomy.wingCount}C · {inspected.anatomy.weaponRig}
                   </div>
                 </div>
               </div>

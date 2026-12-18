@@ -11,6 +11,7 @@ export interface CrowdUnit {
   y: number;
   z: number;
   vx: number;
+  vy: number;
   vz: number;
   yaw: number;
   radius: number;
@@ -47,10 +48,11 @@ export class CrowdInstancer {
   private heroHeadInst: THREE.InstancedMesh;
   private heroWeaponInst: THREE.InstancedMesh;
 
-  // Boss creature instanced meshes (3 draw calls — organic zero-BoxGeometry silhouettes)
+  // Boss creature instanced meshes (4 draw calls — towering colossi with giant weapons, zero BoxGeometry)
   private bossTorsoInst: THREE.InstancedMesh;
   private bossHeadInst: THREE.InstancedMesh;
   private bossWingHornInst: THREE.InstancedMesh;
+  private bossWeaponInst: THREE.InstancedMesh;
 
   private activeHeroCount = 0;
   private activeBossCount = 0;
@@ -84,8 +86,11 @@ export class CrowdInstancer {
     const bWingGeo = new THREE.ConeGeometry(0.48, 2.2, 5);
     bWingGeo.rotateZ(Math.PI * 0.28);
     bWingGeo.translate(0, 2.25, -0.35);
+    const bWeaponGeo = new THREE.ConeGeometry(0.24, 3.8, 4);
+    bWeaponGeo.rotateX(Math.PI * 0.42);
+    bWeaponGeo.translate(0.95, 1.85, 1.45);
 
-    this.geos.push(hBodyGeo, hHeadGeo, hWeaponGeo, bTorsoGeo, bHeadGeo, bWingGeo);
+    this.geos.push(hBodyGeo, hHeadGeo, hWeaponGeo, bTorsoGeo, bHeadGeo, bWingGeo, bWeaponGeo);
 
     const stdMat = () =>
       new THREE.MeshStandardMaterial({
@@ -104,7 +109,8 @@ export class CrowdInstancer {
     const bTorsoMat = stdMat();
     const bHeadMat = stdMat();
     const bWingMat = glowMat();
-    this.mats.push(hBodyMat, hHeadMat, hWepMat, bTorsoMat, bHeadMat, bWingMat);
+    const bWeaponMat = glowMat();
+    this.mats.push(hBodyMat, hHeadMat, hWepMat, bTorsoMat, bHeadMat, bWingMat, bWeaponMat);
 
     this.heroBodyInst = new THREE.InstancedMesh(hBodyGeo, hBodyMat, MAX_CROWD_HEROES);
     this.heroHeadInst = new THREE.InstancedMesh(hHeadGeo, hHeadMat, MAX_CROWD_HEROES);
@@ -113,6 +119,7 @@ export class CrowdInstancer {
     this.bossTorsoInst = new THREE.InstancedMesh(bTorsoGeo, bTorsoMat, MAX_CROWD_BOSSES);
     this.bossHeadInst = new THREE.InstancedMesh(bHeadGeo, bHeadMat, MAX_CROWD_BOSSES);
     this.bossWingHornInst = new THREE.InstancedMesh(bWingGeo, bWingMat, MAX_CROWD_BOSSES);
+    this.bossWeaponInst = new THREE.InstancedMesh(bWeaponGeo, bWeaponMat, MAX_CROWD_BOSSES);
 
     [
       this.heroBodyInst,
@@ -121,6 +128,7 @@ export class CrowdInstancer {
       this.bossTorsoInst,
       this.bossHeadInst,
       this.bossWingHornInst,
+      this.bossWeaponInst,
     ].forEach((inst) => {
       inst.frustumCulled = false;
       inst.count = 0;
@@ -164,12 +172,13 @@ export class CrowdInstancer {
         y,
         z,
         vx: 0,
+        vy: 0,
         vz: 0,
         yaw: ang + Math.PI,
         radius: 0.65,
         scale: 1.0,
-        hp: 250,
-        maxHp: 250,
+        hp: 25000,
+        maxHp: 25000,
         attackCd: Math.random() * 0.6,
         swingTimer: 0,
         seed: i * 1.13,
@@ -186,11 +195,12 @@ export class CrowdInstancer {
     const bossPalettes = [0xdc2626, 0x9333ea, 0x0891b2, 0xd97706, 0x059669, 0x4f46e5];
     for (let i = 0; i < bosses; i++) {
       const ang = (i / Math.max(1, bosses)) * Math.PI * 2 + Math.random() * 0.4;
-      const dist = 10 + Math.random() * Math.max(18, opts.radius);
+      const dist = 16 + Math.random() * Math.max(28, opts.radius);
       const x = opts.centerX + Math.cos(ang) * dist;
       const z = opts.centerZ + Math.sin(ang) * dist;
       const y = this.terrain.getHeightAt(x, z);
-      const sc = 1.15 + (i % 5) * 0.16;
+      // Giant Colossal Bosses ONLY (zero tiny bosses: ~14m..22m tall!)
+      const sc = 4.2 + (i % 5) * 0.65;
       this.units.push({
         id: `crowd-b-${i}`,
         isBoss: true,
@@ -199,12 +209,13 @@ export class CrowdInstancer {
         y,
         z,
         vx: 0,
+        vy: 0,
         vz: 0,
         yaw: ang + Math.PI,
-        radius: 1.3 * sc,
+        radius: 0.95 * sc,
         scale: sc,
-        hp: 1500,
-        maxHp: 1500,
+        hp: 150000,
+        maxHp: 150000,
         attackCd: Math.random() * 0.8,
         swingTimer: 0,
         seed: i * 1.71,
@@ -217,6 +228,8 @@ export class CrowdInstancer {
       this.bossHeadInst.setColorAt(i, this.colorTmp);
       this.colorTmp.setHex(i % 2 === 0 ? 0xfacc15 : 0x38bdf8);
       this.bossWingHornInst.setColorAt(i, this.colorTmp);
+      this.colorTmp.setHex(i % 3 === 0 ? 0xf97316 : i % 3 === 1 ? 0xe11d48 : 0x22d3ee);
+      this.bossWeaponInst.setColorAt(i, this.colorTmp);
     }
 
     this.heroBodyInst.count = heroes;
@@ -225,6 +238,7 @@ export class CrowdInstancer {
     this.bossTorsoInst.count = bosses;
     this.bossHeadInst.count = bosses;
     this.bossWingHornInst.count = bosses;
+    this.bossWeaponInst.count = bosses;
 
     [
       this.heroBodyInst,
@@ -233,6 +247,7 @@ export class CrowdInstancer {
       this.bossTorsoInst,
       this.bossHeadInst,
       this.bossWingHornInst,
+      this.bossWeaponInst,
     ].forEach((inst) => {
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     });
@@ -250,6 +265,7 @@ export class CrowdInstancer {
     this.bossTorsoInst.count = 0;
     this.bossHeadInst.count = 0;
     this.bossWingHornInst.count = 0;
+    this.bossWeaponInst.count = 0;
     this.group.visible = false;
   }
 
@@ -325,14 +341,20 @@ export class CrowdInstancer {
         u.yaw = Math.atan2(dx, dz);
         const reach = u.radius + nearestEnemy.radius + 1.1;
         if (d > reach) {
-          const spd = u.isBoss ? 7.8 : 9.2;
+          const spd = u.isBoss ? 14.5 : 11.4;
           u.vx += ((dx / d) * spd - u.vx) * Math.min(1, dt * 6);
           u.vz += ((dz / d) * spd - u.vz) * Math.min(1, dt * 6);
+          if (u.isBoss && u.vy === 0 && d > 10 && Math.random() < 0.75 * dt) {
+            u.vy = 15.5;
+          }
         } else if (u.attackCd <= 0) {
           u.attackCd = 0.65 + Math.random() * 0.45;
           u.swingTimer = 0.28;
-          nearestEnemy.vx += (dx / d) * (u.isBoss ? 7.5 : 3.5);
-          nearestEnemy.vz += (dz / d) * (u.isBoss ? 7.5 : 3.5);
+          nearestEnemy.vx += (dx / d) * (u.isBoss ? 14.5 : 3.5);
+          nearestEnemy.vz += (dz / d) * (u.isBoss ? 14.5 : 3.5);
+          if (u.isBoss && u.vy === 0 && Math.random() < 0.35) {
+            u.vy = 11.5;
+          }
         }
       } else {
         // Converge toward battle center
@@ -341,8 +363,8 @@ export class CrowdInstancer {
         const d = Math.hypot(dx, dz);
         if (d > 8) {
           u.yaw = Math.atan2(dx, dz);
-          u.vx += ((dx / d) * 7.5 - u.vx) * Math.min(1, dt * 4);
-          u.vz += ((dz / d) * 7.5 - u.vz) * Math.min(1, dt * 4);
+          u.vx += ((dx / d) * (u.isBoss ? 13.5 : 9.6) - u.vx) * Math.min(1, dt * 4);
+          u.vz += ((dz / d) * (u.isBoss ? 13.5 : 9.6) - u.vz) * Math.min(1, dt * 4);
         }
       }
 
@@ -350,13 +372,30 @@ export class CrowdInstancer {
       u.z += u.vz * dt;
       u.vx *= 0.9;
       u.vz *= 0.9;
-      if ((i & 1) === this.frameParity) {
-        u.y = this.terrain.getHeightAt(u.x, u.z);
+
+      const isAerialUnit = !u.isBoss && i % 6 === 0;
+      if ((i & 1) === this.frameParity || isAerialUnit || u.vy !== 0) {
+        const groundY = this.terrain.getHeightAt(u.x, u.z);
+        if (isAerialUnit) {
+          u.y = groundY + 5.4 + Math.sin(elapsed * 2.4 + u.seed) * 3.8;
+        } else if (u.vy !== 0 || u.y > groundY + 0.05) {
+          u.vy -= 28 * dt;
+          u.y += u.vy * dt;
+          if (u.y <= groundY) {
+            u.y = groundY;
+            u.vy = 0;
+          }
+        } else {
+          u.y = groundY;
+        }
       }
 
-      const bob = Math.abs(Math.sin(elapsed * 8.5 + u.seed)) * 0.14;
+      const bob = isAerialUnit ? 0 : Math.abs(Math.sin(elapsed * 8.5 + u.seed)) * (u.isBoss ? 0.35 : 0.14);
+      const spinYaw = u.swingTimer > 0 && !u.isBoss ? u.yaw + (1 - u.swingTimer / 0.28) * Math.PI * 2 : u.yaw;
+      const pitchLean = isAerialUnit ? 0.34 : 0;
+      const bankRoll = isAerialUnit ? Math.sin(elapsed * 2.4 + u.seed) * 0.35 : 0;
       this.dummy.position.set(u.x, u.y + bob, u.z);
-      this.dummy.rotation.set(0, u.yaw, 0);
+      this.dummy.rotation.set(pitchLean, spinYaw, bankRoll);
       this.dummy.scale.setScalar(u.scale);
       this.dummy.updateMatrix();
 
@@ -364,16 +403,17 @@ export class CrowdInstancer {
         this.bossTorsoInst.setMatrixAt(bIdx, this.dummy.matrix);
         this.bossHeadInst.setMatrixAt(bIdx, this.dummy.matrix);
         if (u.swingTimer > 0) {
-          this.dummy.rotation.set(Math.sin((u.swingTimer / 0.28) * Math.PI) * 0.35, u.yaw, 0);
+          this.dummy.rotation.set(Math.sin((u.swingTimer / 0.28) * Math.PI) * 0.45, spinYaw, 0);
           this.dummy.updateMatrix();
         }
         this.bossWingHornInst.setMatrixAt(bIdx, this.dummy.matrix);
+        this.bossWeaponInst.setMatrixAt(bIdx, this.dummy.matrix);
         bIdx++;
       } else {
         this.heroBodyInst.setMatrixAt(hIdx, this.dummy.matrix);
         this.heroHeadInst.setMatrixAt(hIdx, this.dummy.matrix);
         if (u.swingTimer > 0) {
-          this.dummy.rotation.set(Math.sin((u.swingTimer / 0.28) * Math.PI) * 0.9, u.yaw, 0);
+          this.dummy.rotation.set(Math.sin((u.swingTimer / 0.28) * Math.PI) * 0.9, spinYaw, bankRoll);
           this.dummy.updateMatrix();
         }
         this.heroWeaponInst.setMatrixAt(hIdx, this.dummy.matrix);
@@ -390,6 +430,7 @@ export class CrowdInstancer {
       this.bossTorsoInst.instanceMatrix.needsUpdate = true;
       this.bossHeadInst.instanceMatrix.needsUpdate = true;
       this.bossWingHornInst.instanceMatrix.needsUpdate = true;
+      this.bossWeaponInst.instanceMatrix.needsUpdate = true;
     }
 
     return {

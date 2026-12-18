@@ -33,32 +33,36 @@ export interface BattlefieldMapConfig {
   dropZoneRadius: number;
 }
 
-// 15 opposing pairs (30 Hero Commanders) spread across 5 continental warzones:
+// 50 opposing pairs (100 Hero Commanders: 50 Team A + 50 Team B) spread across 5 continental warzones:
 // Zone 1: Citadel Plaza (0, 120), Zone 2: Central Crystal Bridge (0, -260),
 // Zone 3: East Sword Sanctuary (680, -140), Zone 4: West Siege Fortress (-680, -160),
 // Zone 5: Obsidian Boss Coliseum (0, -680)
-const CONTINENTAL_PAIR_SPAWNS: Array<{ a: [number, number]; b: [number, number] }> = [
-  // Warzone 1 — Thành Cổ Omega (Player spawns near pair 0)
-  { a: [-22, 118], b: [22, 118] },
-  { a: [-26, 98], b: [26, 98] },
-  { a: [-18, 138], b: [18, 138] },
-  // Warzone 2 — Đại Giang & Cầu Pha Lê
-  { a: [-24, -225], b: [24, -225] },
-  { a: [-16, -260], b: [16, -260] },
-  { a: [-28, -295], b: [28, -295] },
-  // Warzone 3 — Kiếm Đàn Phương Đông
-  { a: [656, -128], b: [704, -128] },
-  { a: [662, -155], b: [698, -155] },
-  { a: [650, -108], b: [710, -108] },
-  // Warzone 4 — Pháo Đài Tây Vực
-  { a: [-704, -148], b: [-656, -148] },
-  { a: [-698, -176], b: [-662, -176] },
-  { a: [-712, -125], b: [-648, -125] },
-  // Warzone 5 — Đấu Trường Hắc Diện (Boss Coliseum)
-  { a: [-28, -658], b: [28, -658] },
-  { a: [-36, -685], b: [36, -685] },
-  { a: [-24, -710], b: [24, -710] },
+const WARZONE_CENTERS: Array<[number, number]> = [
+  [0, 118],
+  [0, -260],
+  [680, -140],
+  [-680, -160],
+  [0, -680],
 ];
+
+const CONTINENTAL_PAIR_SPAWNS: Array<{ a: [number, number]; b: [number, number] }> = (() => {
+  const pairs: Array<{ a: [number, number]; b: [number, number] }> = [];
+  // 10 pairs per warzone = 50 pairs = 100 active heroes simultaneously
+  for (let row = 0; row < 10; row++) {
+    for (let zIdx = 0; zIdx < WARZONE_CENTERS.length; zIdx++) {
+      const [cx, cz] = WARZONE_CENTERS[zIdx];
+      const rank = Math.floor(row / 2); // 0..4
+      const flank = row % 2 === 0 ? -1 : 1;
+      const offsetZ = (rank - 2) * 18 + flank * 4;
+      const gapX = 20 + (rank % 3) * 7;
+      pairs.push({
+        a: [cx - gapX, cz + offsetZ],
+        b: [cx + gapX, cz + offsetZ],
+      });
+    }
+  }
+  return pairs;
+})();
 
 export const BATTLEFIELD_MAPS: BattlefieldMapConfig[] = [
   {

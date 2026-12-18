@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
-import { Crown, Shield, Sparkles, Sword, X } from 'lucide-react';
-import { OUTFIT_CATALOG, OutfitCatalogItem, WEAPON_CATALOG, WeaponCatalogItem } from '../engine/EquipmentDatabase';
+import React, { useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, Crown, Search, Shield, Sparkles, Sword, X } from 'lucide-react';
+import {
+  OUTFIT_CATALOG,
+  OutfitCatalogItem,
+  WEAPON_CATALOG,
+  WEAPON_FAMILY_CATEGORIES,
+  WeaponCatalogItem,
+  WeaponFamilyCategory,
+} from '../engine/EquipmentDatabase';
 import { EVOLUTION_TIERS, EvolutionTier } from '../engine/EvolutionDatabase';
 import { HeroAppearance, InventoryItem } from '../types/game';
 
@@ -10,6 +17,7 @@ interface EquipmentDrawerProps {
   appearance: HeroAppearance;
   inventory: InventoryItem[];
   equippedWeaponId: string;
+  equippedWeaponLevel?: number;
   equippedOutfitId: string;
   playerEvolutionTier: EvolutionTier;
   gold: number;
@@ -18,12 +26,14 @@ interface EquipmentDrawerProps {
   onUseConsumable: (item: InventoryItem) => void;
   onUpdateAppearance: (patch: Partial<HeroAppearance>) => void;
   onEquipVisualWeapon: (weapon: WeaponCatalogItem) => void;
+  onUpgradeEquippedWeapon?: () => void;
   onEquipVisualOutfit: (outfit: OutfitCatalogItem) => void;
   onUpgradeEvolution: () => void;
 }
 
 const COLOR_SWATCHES = ['#2563eb', '#dc2626', '#059669', '#7c3aed', '#d97706', '#e2e8f0', '#334155'];
 const ACCENT_SWATCHES = ['#38bdf8', '#f59e0b', '#f43f5e', '#a855f7', '#22c55e', '#fde047'];
+const WEAPONS_PER_PAGE = 20;
 
 export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
   open,
@@ -31,6 +41,7 @@ export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
   appearance,
   inventory,
   equippedWeaponId,
+  equippedWeaponLevel = 1,
   equippedOutfitId,
   playerEvolutionTier,
   gold,
@@ -39,14 +50,52 @@ export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
   onUseConsumable,
   onUpdateAppearance,
   onEquipVisualWeapon,
+  onUpgradeEquippedWeapon,
   onEquipVisualOutfit,
   onUpgradeEvolution,
 }) => {
   const [drawerTab, setDrawerTab] = useState<'weapons' | 'outfits' | 'evolution' | 'bag'>('weapons');
+  const [weaponSearch, setWeaponSearch] = useState('');
+  const [weaponCategory, setWeaponCategory] = useState<'all' | WeaponFamilyCategory>('all');
+  const [weaponRarity, setWeaponRarity] = useState<'all' | WeaponCatalogItem['rarity']>('all');
+  const [flyingOnly, setFlyingOnly] = useState(false);
+  const [weaponSort, setWeaponSort] = useState<'catalog' | 'atk' | 'size'>('catalog');
+  const [weaponPage, setWeaponPage] = useState(0);
+
+  const filteredWeapons = useMemo(() => {
+    const q = weaponSearch.trim().toLowerCase();
+    const list = WEAPON_CATALOG.filter((w) => {
+      if (weaponCategory !== 'all' && w.categoryVi !== weaponCategory) return false;
+      if (weaponRarity !== 'all' && w.rarity !== weaponRarity) return false;
+      if (flyingOnly && !w.isFlyingWeapon) return false;
+      if (q) {
+        const hay = `${w.weaponCode} ${w.nameVi} ${w.weaponSubTypeVi} ${w.categoryVi} ${w.specialSkill}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (weaponSort === 'atk') {
+      return [...list].sort((a, b) => b.atkBonus - a.atkBonus);
+    }
+    if (weaponSort === 'size') {
+      return [...list].sort((a, b) => b.scaleMultiplier - a.scaleMultiplier || b.lengthMeters - a.lengthMeters);
+    }
+    return list;
+  }, [weaponSearch, weaponCategory, weaponRarity, flyingOnly, weaponSort]);
+
+  const totalWeaponPages = Math.max(1, Math.ceil(filteredWeapons.length / WEAPONS_PER_PAGE));
+  const safePage = Math.min(weaponPage, totalWeaponPages - 1);
+  const pageWeapons = useMemo(
+    () => filteredWeapons.slice(safePage * WEAPONS_PER_PAGE, (safePage + 1) * WEAPONS_PER_PAGE),
+    [filteredWeapons, safePage],
+  );
+
   if (!open) return null;
 
-  const rarityColor = (rarity: InventoryItem['rarity']) => {
+  const rarityColor = (rarity: InventoryItem['rarity'] | WeaponCatalogItem['rarity']) => {
     switch (rarity) {
+      case 'mythic':
+        return 'text-rose-400';
       case 'legendary':
         return 'text-amber-400';
       case 'epic':
@@ -60,12 +109,14 @@ export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-4">
-      <div className="w-full max-w-3xl max-h-[84vh] flex flex-col rounded-xl border border-white/15 bg-[#101520] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[86vh] flex flex-col rounded-xl border border-white/15 bg-[#101520] shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div>
-            <h2 className="font-display text-lg font-bold text-white">Trang Bị 3D · 8 Phong Cách Giáp &amp; 7 Cấp Tiến Hóa</h2>
+            <h2 className="font-display text-lg font-bold text-white">
+              Kho Thần Binh {WEAPON_CATALOG.length} Vũ Khí Cực Đại · 8 Giáp · 7 Tiến Hóa
+            </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Vũ khí, trang phục &amp; hình thái tiến hóa thay đổi trực tiếp trên mô hình 3D thời gian thực
+              500 vũ khí khổng lồ tạo hình đa khối 3D phát sáng, thay đổi trực tiếp trên tay nhân vật
             </p>
           </div>
           <button
@@ -84,7 +135,7 @@ export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
               drawerTab === 'weapons' ? 'bg-sky-500 text-slate-950' : 'bg-white/5 text-slate-300 hover:bg-white/10'
             }`}
           >
-            9+ Dòng Vũ Khí ({WEAPON_CATALOG.length})
+            {WEAPON_CATALOG.length} Vũ Khí Cực Đại
           </button>
           <button
             onClick={() => setDrawerTab('outfits')}
@@ -112,7 +163,7 @@ export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {/* Quick Customization Bar */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-lg border border-white/10 bg-[#151c2b]">
             <div>
@@ -182,41 +233,180 @@ export const EquipmentDrawer: React.FC<EquipmentDrawerProps> = ({
           </div>
 
           {drawerTab === 'weapons' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {WEAPON_CATALOG.map((w) => {
-                const eq = w.id === equippedWeaponId;
-                return (
-                  <div
-                    key={w.id}
-                    className={`p-4 rounded-lg border flex flex-col justify-between gap-2 ${
-                      eq ? 'border-sky-400 bg-sky-500/10' : 'border-white/10 bg-[#141a27]'
-                    }`}
+            <div className="space-y-4">
+              {/* Search & Filter Toolbar */}
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 p-3 rounded-lg border border-white/10 bg-[#141a27]">
+                <div className="relative md:col-span-2">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={weaponSearch}
+                    onChange={(e) => {
+                      setWeaponSearch(e.target.value);
+                      setWeaponPage(0);
+                    }}
+                    placeholder="Tìm mã WEAPON_001..500, tên vũ khí hoặc tuyệt kỹ..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded bg-[#0c111b] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+                <select
+                  value={weaponCategory}
+                  onChange={(e) => {
+                    setWeaponCategory(e.target.value as 'all' | WeaponFamilyCategory);
+                    setWeaponPage(0);
+                  }}
+                  className="px-2.5 py-1.5 rounded bg-[#0c111b] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-sky-400"
+                >
+                  <option value="all">Tất cả 10 nhóm vũ khí (A–J)</option>
+                  {WEAPON_FAMILY_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <select
+                    value={weaponRarity}
+                    onChange={(e) => {
+                      setWeaponRarity(e.target.value as 'all' | WeaponCatalogItem['rarity']);
+                      setWeaponPage(0);
+                    }}
+                    className="flex-1 px-2 py-1.5 rounded bg-[#0c111b] border border-white/10 text-xs text-slate-200 focus:outline-none"
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-white">{w.nameVi}</span>
-                        <span className="text-[10px] font-semibold uppercase text-amber-300">{w.rarity}</span>
+                    <option value="all">Mọi phẩm chất</option>
+                    <option value="mythic">Mythic</option>
+                    <option value="legendary">Legendary</option>
+                    <option value="epic">Epic</option>
+                    <option value="rare">Rare</option>
+                    <option value="common">Common</option>
+                  </select>
+                  <select
+                    value={weaponSort}
+                    onChange={(e) => setWeaponSort(e.target.value as 'catalog' | 'atk' | 'size')}
+                    className="px-2 py-1.5 rounded bg-[#0c111b] border border-white/10 text-xs text-slate-200 focus:outline-none"
+                  >
+                    <option value="catalog">Thứ tự</option>
+                    <option value="atk">ATK cao</option>
+                    <option value="size">To nhất</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                <div className="flex items-center gap-3">
+                  <span>
+                    Tìm thấy <strong className="text-sky-300">{filteredWeapons.length}</strong> / {WEAPON_CATALOG.length} thần binh
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-amber-300 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={flyingOnly}
+                      onChange={(e) => {
+                        setFlyingOnly(e.target.checked);
+                        setWeaponPage(0);
+                      }}
+                      className="rounded border-white/20 bg-[#0c111b]"
+                    />
+                    Chỉ Vũ Khí Bay / Truy Đuổi
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setWeaponPage((p) => Math.max(0, p - 1))}
+                    disabled={safePage === 0}
+                    className="p-1 rounded bg-white/5 hover:bg-white/10 disabled:opacity-35 text-slate-200"
+                    aria-label="Trang trước"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="font-mono-tabular text-slate-200">
+                    Trang {safePage + 1}/{totalWeaponPages}
+                  </span>
+                  <button
+                    onClick={() => setWeaponPage((p) => Math.min(totalWeaponPages - 1, p + 1))}
+                    disabled={safePage >= totalWeaponPages - 1}
+                    className="p-1 rounded bg-white/5 hover:bg-white/10 disabled:opacity-35 text-slate-200"
+                    aria-label="Trang sau"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {pageWeapons.map((w) => {
+                  const eq = w.id === equippedWeaponId;
+                  return (
+                    <div
+                      key={w.id}
+                      className={`p-4 rounded-lg border flex flex-col justify-between gap-2 ${
+                        eq ? 'border-sky-400 bg-sky-500/10' : 'border-white/10 bg-[#141a27]'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-[10px] font-mono-tabular text-amber-300 shrink-0">
+                              {w.weaponCode}
+                            </span>
+                            <span className="text-sm font-semibold text-white truncate">{w.nameVi}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[10px] font-mono-tabular text-emerald-300">
+                              {w.lengthMeters}m · {w.weightKg}kg
+                            </span>
+                            <span className={`text-[10px] font-bold uppercase ${rarityColor(w.rarity)}`}>
+                              {w.rarity}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <span className="text-[11px] text-sky-300 truncate">
+                            {w.weaponSubTypeVi} · {w.combatStyleLabelVi}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {w.isFlyingWeapon && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-[9px] font-bold text-cyan-200">
+                                BAY TRUY ĐUỔI
+                              </span>
+                            )}
+                            <span className="w-2.5 h-2.5 rounded-sm border border-white/25" style={{ backgroundColor: w.primaryColor }} />
+                            <span className="w-2.5 h-2.5 rounded-sm border border-white/25" style={{ backgroundColor: w.accentColor }} />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-amber-200/90 mt-1">Tuyệt kỹ: {w.specialSkill} · {w.movementSynergyVi}</p>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Mạnh: {w.strengthsVi} · Yếu: {w.weaknessesVi}
+                        </p>
                       </div>
-                      <div className="text-[11px] text-sky-300 mt-0.5">{w.categoryVi}</div>
-                      <p className="text-xs text-slate-400 mt-1">{w.descriptionVi}</p>
+                      <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs font-mono-tabular gap-2">
+                        <span className="text-slate-300 truncate">
+                          +{w.atkBonus} ATK · Spd {w.attackSpeed} · {w.attackRange}m
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {eq && onUpgradeEquippedWeapon && equippedWeaponLevel < 10 && (
+                            <button
+                              onClick={onUpgradeEquippedWeapon}
+                              className="px-2 py-1 rounded text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950"
+                            >
+                              Rèn Lv.{equippedWeaponLevel + 1}
+                            </button>
+                          )}
+                          <button
+                            onClick={() => onEquipVisualWeapon(w)}
+                            disabled={eq}
+                            className={`px-3 py-1 rounded text-xs font-semibold ${
+                              eq ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                            }`}
+                          >
+                            {eq ? `Đang Cầm (Lv.${equippedWeaponLevel})` : 'Trang Bị 3D'}
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs font-mono-tabular">
-                      <span className="text-slate-300">
-                        +{w.atkBonus} ATK · +{Math.round(w.critBonus * 100)}% Crit
-                      </span>
-                      <button
-                        onClick={() => onEquipVisualWeapon(w)}
-                        disabled={eq}
-                        className={`px-3 py-1 rounded text-xs font-semibold ${
-                          eq ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                        }`}
-                      >
-                        {eq ? 'Đang Cầm' : 'Trang Bị 3D'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
 

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SkillDefinition, SkillRegistry, SkillVfxQualityTier } from './SkillCore';
 import { TerrainSystem } from './terrain';
-import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
+import { ENGINE_TUNING_100, getVfxIntensity } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 
 export type UltimateStageIndex = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
@@ -639,6 +639,7 @@ export class SkillVFXManager {
         this.vfx.spawnEnergyDome(impactPos.x, impactPos.y, impactPos.z, edgeCol, radius * 1.12, 0.78);
         if (secondary) {
           this.spawnOrbitalArcs(impactPos.x, impactPos.y, impactPos.z, accCol, coreCol, radius * 0.72, 1.15, 7.5);
+          this.vfx.spawnSpiralStreams(casterPos.x, casterPos.y, casterPos.z, impactPos.x, impactPos.y, impactPos.z, edgeCol, accCol, 2.2, 1.6);
         }
         this.vfx.spawnChiExplosion(impactPos.x, impactPos.y, impactPos.z, edgeCol, radius);
         this.vfx.spawnGroundCrack(impactPos.x, impactPos.y, impactPos.z, radius * 0.95, false);
@@ -647,16 +648,7 @@ export class SkillVFXManager {
 
       case 'sword_rain': {
         this.vfx.spawnMagicCircle(impactPos.x, impactPos.y, impactPos.z, edgeCol, radius * 1.1, 1.25);
-        const swords = Math.min(8, Math.max(4, Math.round(radius * 0.75)));
-        for (let s = 0; s < swords; s++) {
-          this.vfx.spawnMeteor(
-            impactPos.x + (Math.random() - 0.5) * radius * 1.3,
-            impactPos.y,
-            impactPos.z + (Math.random() - 0.5) * radius * 1.3,
-            edgeCol,
-            true,
-          );
-        }
+        this.vfx.spawnOrbitingSwordVolley(impactPos.x, impactPos.y, impactPos.z, edgeCol, Math.min(8, Math.max(4, Math.round(radius * 0.75))), Math.max(2.8, radius * 0.62));
         this.vfx.spawnGroundCrack(impactPos.x, impactPos.y, impactPos.z, radius * 0.85, false);
         break;
       }
@@ -672,6 +664,8 @@ export class SkillVFXManager {
 
       case 'orbital_arcs': {
         this.spawnOrbitalArcs(impactPos.x, impactPos.y, impactPos.z, edgeCol, accCol, Math.max(2.6, radius * 0.65), 1.15, 8.2);
+        this.vfx.spawnSpiralStreams(casterPos.x, casterPos.y, casterPos.z, impactPos.x, impactPos.y, impactPos.z, edgeCol, accCol, 1.8, 1.35);
+        this.vfx.spawnOrbitingSwordVolley(impactPos.x, impactPos.y, impactPos.z, edgeCol, 5, Math.max(2.4, radius * 0.52));
         this.vfx.spawnMagicCircle(impactPos.x, impactPos.y, impactPos.z, edgeCol, radius, 1.0);
         this.vfx.spawnChiExplosion(impactPos.x, impactPos.y, impactPos.z, edgeCol, radius * 0.85);
         break;
@@ -687,7 +681,7 @@ export class SkillVFXManager {
       }
 
       case 'void_rift': {
-        this.vfx.spawnSpacePortal(impactPos.x, impactPos.y, impactPos.z, edgeCol, Math.max(2.2, radius * 0.45));
+        this.vfx.spawnVortex(impactPos.x, impactPos.y, impactPos.z, edgeCol, Math.max(2.0, radius * 0.45), 9, 0.85);
         this.vfx.spawnShockwave(impactPos.x, impactPos.y, impactPos.z, accCol, 0.4, radius * 1.1, 0.45);
         this.vfx.spawnBurst(impactPos.x, impactPos.y + 1.0, impactPos.z, edgeCol, pCount, 7.2, 1.0);
         break;
@@ -728,6 +722,8 @@ export class SkillVFXManager {
   }
 
   public update(dt: number, elapsed: number) {
+    const vfxScale = getVfxIntensity();
+
     // 1. Update Energy Core & Singularity shaders
     for (let i = 0; i < MAX_ENERGY_CORES; i++) {
       const c = this.cores[i];
@@ -760,7 +756,7 @@ export class SkillVFXManager {
         o.group.rotation.z += dt * o.spinSpeed * 0.35;
         for (let r = 0; r < o.rings.length; r++) {
           o.rings[r].rotation.z += dt * (r % 2 === 0 ? 5.6 : -6.8);
-          o.mats[r].opacity = (1 - Math.max(0, (t - 0.55) / 0.45)) * ENGINE_TUNING_100.vfxHdr.orbitalOpacity;
+          o.mats[r].opacity = (1 - Math.max(0, (t - 0.55) / 0.45)) * ENGINE_TUNING_100.vfxHdr.orbitalOpacity * vfxScale;
         }
         const sc = THREE.MathUtils.lerp(o.radius * 0.45, o.radius, Math.min(1, t * 2.8));
         o.group.scale.setScalar(sc);
@@ -779,7 +775,7 @@ export class SkillVFXManager {
       } else {
         b.uniforms.uTime.value = elapsed;
         b.uniforms.uProgress.value = t;
-        b.coreMat.opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.plasmaBeamCoreOpacity;
+        b.coreMat.opacity = (1 - t) * ENGINE_TUNING_100.vfxHdr.plasmaBeamCoreOpacity * vfxScale;
       }
     }
 

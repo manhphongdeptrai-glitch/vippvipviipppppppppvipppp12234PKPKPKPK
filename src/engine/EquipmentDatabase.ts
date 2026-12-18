@@ -1,26 +1,72 @@
 import { ArmorStyle, BootStyle, HelmStyle } from '../types/game';
 import { ExtendedWeaponStyle, OutfitStyleId, OUTFIT_STYLE_LABELS } from './ClassDatabase';
 
+import { buildWeaponCatalog500, WEAPON_FAMILY_CATEGORIES } from './WeaponCatalog500';
+
 export type WeaponFamilyCategory =
-  | 'Kiếm / Đại Kiếm / Song Kiếm'
-  | 'Thương / Kích / Trường Thương'
-  | 'Cung / Nỏ Năng Lượng'
-  | 'Găng Tay Võ Thuật'
-  | 'Quyền Trượng Pháp Thuật'
-  | 'Súng Năng Lượng'
-  | 'Vũ Khí Cơ Giới'
-  | 'Vũ Khí Sinh Học'
-  | 'Vũ Khí Nguyên Tố';
+  | 'A. Kiếm & Vũ Khí Lưỡi Sắc'
+  | 'B. Thương & Vũ Khí Đâm'
+  | 'C. Rìu & Búa Chiến'
+  | 'D. Cung & Vũ Khí Tầm Xa'
+  | 'E. Trượng & Vũ Khí Phép Thuật'
+  | 'F. Song Vũ Khí & Biến Hình'
+  | 'G. Vũ Khí Dây Xích & Khống Chế'
+  | 'H. Vũ Khí Triệu Hồi & Phi Hành'
+  | 'I. Vũ Khí Linh Thú & Nguyên Sinh'
+  | 'J. Vũ Khí Thần Thoại & Đặc Biệt';
+
+export type WeaponGroupCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J';
+export type WeaponGuardStyle = 'winged' | 'halo' | 'dragon' | 'prism' | 'crescent';
+export type WeaponCoreStyle = 'crystal' | 'singularity' | 'flame' | 'star';
+
+export interface WeaponDamageProfile {
+  baseDamage: number;
+  critBonus: number;
+  armorPenetration: number;
+  staggerPower: number;
+}
 
 export interface WeaponCatalogItem {
   id: string;
+  weaponCode: string; // WEAPON_001 .. WEAPON_500
+  weaponGroup: WeaponGroupCode;
+  weaponSubTypeVi: string;
   nameVi: string;
   categoryVi: WeaponFamilyCategory;
   weaponStyle: ExtendedWeaponStyle;
   rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
   atkBonus: number;
   critBonus: number;
+  primaryColor: string;
+  secondaryColor: string;
   accentColor: string;
+  scaleMultiplier: number;
+  lengthMeters: number;
+  weightKg: number;
+  attackRange: number;
+  attackSpeed: number;
+  damageProfile: WeaponDamageProfile;
+  combatStyleLabelVi: string;
+  modelAsset: string;
+  animationSet: string;
+  movementSkill: string;
+  specialSkill: string;
+  vfxProfile: string;
+  audioProfile: string;
+  upgradeLevel: number;
+  compatibleClasses: string[];
+  performanceLod: 'high' | 'medium' | 'low';
+  strengthsVi: string;
+  weaknessesVi: string;
+  movementSynergyVi: string;
+  isFlyingWeapon: boolean;
+  orbitBladeCount: number;
+  silhouetteVariant: 0 | 1 | 2 | 3 | 4;
+  guardStyle: WeaponGuardStyle;
+  coreStyle: WeaponCoreStyle;
+  orbitalHaloCount: 0 | 1 | 2 | 3;
+  floatingRuneCount: 0 | 2 | 3 | 4 | 6;
+  rangeBonus: number;
   descriptionVi: string;
 }
 
@@ -39,129 +85,26 @@ export interface OutfitCatalogItem {
   descriptionVi: string;
 }
 
-export const WEAPON_CATALOG: WeaponCatalogItem[] = [
-  {
-    id: 'eq-wpn-celestial-sword',
-    nameVi: 'Thiên Kiếm Thái Bạch',
-    categoryVi: 'Kiếm / Đại Kiếm / Song Kiếm',
-    weaponStyle: 'runeblade',
-    rarity: 'legendary',
-    atkBonus: 26,
-    critBonus: 0.05,
-    accentColor: '#38bdf8',
-    descriptionVi: 'Thần kiếm rèn từ tinh thạch thiên giới, chém ra kiếm khí xuyên không.',
-  },
-  {
-    id: 'eq-wpn-inferno-greatsword',
-    nameVi: 'Đại Kiếm Viêm Long',
-    categoryVi: 'Kiếm / Đại Kiếm / Song Kiếm',
-    weaponStyle: 'greatsword',
-    rarity: 'mythic',
-    atkBonus: 38,
-    critBonus: 0.04,
-    accentColor: '#ff5722',
-    descriptionVi: 'Đại kiếm khổng lồ mang lõi dung nham Long Tộc, sát thương phá giáp cực đại.',
-  },
-  {
-    id: 'eq-wpn-dual-void-blades',
-    nameVi: 'Song Kiếm Hư Không',
-    categoryVi: 'Kiếm / Đại Kiếm / Song Kiếm',
-    weaponStyle: 'daggers',
-    rarity: 'epic',
-    atkBonus: 28,
-    critBonus: 0.1,
-    accentColor: '#a855f7',
-    descriptionVi: 'Cặp song kiếm sắc lẹm chuyên dùng cho đòn ám sát tốc độ ánh sáng.',
-  },
-  {
-    id: 'eq-wpn-solar-halberd',
-    nameVi: 'Long Thương Nhật Quang',
-    categoryVi: 'Thương / Kích / Trường Thương',
-    weaponStyle: 'halberd',
-    rarity: 'legendary',
-    atkBonus: 32,
-    critBonus: 0.06,
-    accentColor: '#f59e0b',
-    descriptionVi: 'Chiến kích tầm xa kết hợp mũi thương xuyên phá hàng loạt quân đoàn.',
-  },
-  {
-    id: 'eq-wpn-tempest-bow',
-    nameVi: 'Thần Cung Bão Tố',
-    categoryVi: 'Cung / Nỏ Năng Lượng',
-    weaponStyle: 'bow',
-    rarity: 'epic',
-    atkBonus: 27,
-    critBonus: 0.11,
-    accentColor: '#2dd4bf',
-    descriptionVi: 'Cung năng lượng gió bắn ra mưa tiễn xuyên giáp từ khoảng cách xa.',
-  },
-  {
-    id: 'eq-wpn-titan-gauntlets',
-    nameVi: 'Găng Tay Bá Vương',
-    categoryVi: 'Găng Tay Võ Thuật',
-    weaponStyle: 'gauntlets',
-    rarity: 'legendary',
-    atkBonus: 30,
-    critBonus: 0.08,
-    accentColor: '#f97316',
-    descriptionVi: 'Cặp thiết quyền gia cường chấn động địa cầu trong từng cú đấm.',
-  },
-  {
-    id: 'eq-wpn-astral-staff',
-    nameVi: 'Quyền Trượng Thái Hư',
-    categoryVi: 'Quyền Trượng Pháp Thuật',
-    weaponStyle: 'voidstaff',
-    rarity: 'mythic',
-    atkBonus: 35,
-    critBonus: 0.07,
-    accentColor: '#c084fc',
-    descriptionVi: 'Pháp trượng cộng hưởng nguyên tố và triệu hồi hố đen thiên hà.',
-  },
-  {
-    id: 'eq-wpn-quantum-rifle',
-    nameVi: 'Pháo Năng Lượng Lượng Tử',
-    categoryVi: 'Súng Năng Lượng',
-    weaponStyle: 'rifle',
-    rarity: 'legendary',
-    atkBonus: 33,
-    critBonus: 0.09,
-    accentColor: '#06b6d4',
-    descriptionVi: 'Súng trường plasma công nghệ tương lai bắn tia laser siêu thanh.',
-  },
-  {
-    id: 'eq-wpn-mech-katana',
-    nameVi: 'Đao Cơ Giới Siêu Tần',
-    categoryVi: 'Vũ Khí Cơ Giới',
-    weaponStyle: 'katana',
-    rarity: 'epic',
-    atkBonus: 29,
-    critBonus: 0.09,
-    accentColor: '#22d3ee',
-    descriptionVi: 'Lưỡi katana rung siêu âm cắt đứt mọi hợp kim chiến giáp.',
-  },
-  {
-    id: 'eq-wpn-bio-venom-claw',
-    nameVi: 'Trảo Sinh Học Vạn Độc',
-    categoryVi: 'Vũ Khí Sinh Học',
-    weaponStyle: 'daggers',
-    rarity: 'epic',
-    atkBonus: 28,
-    critBonus: 0.1,
-    accentColor: '#84cc16',
-    descriptionVi: 'Vũ khí sinh học biến dị tiết độc tố ăn mòn sinh lực mục tiêu.',
-  },
-  {
-    id: 'eq-wpn-chaos-runeblade',
-    nameVi: 'Thần Kiếm Nguyên Tố Hỗn Mang',
-    categoryVi: 'Vũ Khí Nguyên Tố',
-    weaponStyle: 'runeblade',
-    rarity: 'mythic',
-    atkBonus: 40,
-    critBonus: 0.08,
-    accentColor: '#e879f9',
-    descriptionVi: 'Hội tụ ngũ hành nguyên tố và hỗn mang cổ đại trong một thanh kiếm.',
-  },
-];
+export { WEAPON_FAMILY_CATEGORIES };
+
+export const WEAPON_CATALOG: WeaponCatalogItem[] = buildWeaponCatalog500();
+
+export const WEAPON_BY_ID: Map<string, WeaponCatalogItem> = (() => {
+  const m = new Map<string, WeaponCatalogItem>();
+  for (const w of WEAPON_CATALOG) {
+    m.set(w.id, w);
+    m.set(w.weaponCode, w);
+  }
+  return m;
+})();
+
+export function getWeaponById(id?: string): WeaponCatalogItem {
+  if (id) {
+    const found = WEAPON_BY_ID.get(id);
+    if (found) return found;
+  }
+  return WEAPON_CATALOG[0];
+}
 
 export const OUTFIT_CATALOG: OutfitCatalogItem[] = [
   {

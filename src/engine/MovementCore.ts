@@ -188,7 +188,7 @@ export const MOVEMENT_ACTION_LABELS: Record<MovementActionKey, string> = {
   slide: 'Trượt Siêu Tốc',
   grapple: 'Móc Kéo Địa Hình',
   pursuit: 'Khóa Truy Đuổi Mục Tiêu',
-  teleport: 'Dịch Chuyển Không Gian',
+  teleport: 'Lướt Cánh Siêu Thanh',
   meteor: 'Rơi Thiên Thạch',
   godMove: 'Mở Bảng Thần Hành 200+',
 };
@@ -198,7 +198,7 @@ export const MOVEMENT_CATEGORIES: MovementCategoryMeta[] = [
   { index: 1, id: 'free_flight', nameVi: 'Bay Tự Do', nameEn: 'Free Flight', shortTag: 'PHI', defaultHotkeyHint: 'X', comboExamples: ['Jump + Flight', 'Flight + Spiral'] },
   { index: 2, id: 'super_jump', nameVi: 'Siêu Nhảy', nameEn: 'Super Jump', shortTag: 'DƯỢC', defaultHotkeyHint: 'Space', comboExamples: ['Sprint + Jump', 'Jump + Flight'] },
   { index: 3, id: 'parkour_master', nameVi: 'Bậc Thầy Parkour', nameEn: 'Parkour Master', shortTag: 'VƯỢT', defaultHotkeyHint: 'Space/Wall', comboExamples: ['Wall Run + Jump', 'Parkour + Slide'] },
-  { index: 4, id: 'teleport_dash', nameVi: 'Dịch Chuyển Tức Thời', nameEn: 'Teleport Dash', shortTag: 'BIẾN', defaultHotkeyHint: 'P', comboExamples: ['Teleport + Aerial Attack', 'Flight + Dash'] },
+  { index: 4, id: 'teleport_dash', nameVi: 'Lướt Cánh Siêu Thanh', nameEn: 'Sonic Wing Dash', shortTag: 'LƯỚT', defaultHotkeyHint: 'P', comboExamples: ['Wing Dash + Aerial Attack', 'Flight + Dash'] },
   { index: 5, id: 'hyper_slide', nameVi: 'Trượt Siêu Tốc', nameEn: 'Hyper Slide', shortTag: 'TRƯỢT', defaultHotkeyHint: 'Z', comboExamples: ['Slide + Super Speed', 'Landing + Sprint'] },
   { index: 6, id: 'aerial_spin', nameVi: 'Xoay Trên Không', nameEn: 'Aerial Spin', shortTag: 'XOÁY', defaultHotkeyHint: 'Skill', comboExamples: ['Jump + Aerial Spin', 'Flight + Spin'] },
   { index: 7, id: 'grappling_hook', nameVi: 'Móc Kéo Tốc Độ', nameEn: 'Grappling Hook', shortTag: 'MÓC', defaultHotkeyHint: 'U', comboExamples: ['Grapple + Super Jump', 'Grapple + Flight'] },
@@ -209,10 +209,10 @@ export const MOVEMENT_CATEGORIES: MovementCategoryMeta[] = [
   { index: 12, id: 'multi_jump', nameVi: 'Nhảy 2–3 Lần', nameEn: 'Double/Triple Jump', shortTag: 'LIÊN', defaultHotkeyHint: '2x/3x Space', comboExamples: ['Jump + Double Jump', 'Triple Jump + Flight'] },
   { index: 13, id: 'water_run', nameVi: 'Chạy Trên Mặt Nước', nameEn: 'Water Run', shortTag: 'THỦY', defaultHotkeyHint: 'Auto/River', comboExamples: ['Water Run + Jump', 'Water Run + Dash'] },
   { index: 14, id: 'spiral_flight', nameVi: 'Bay Xoắn Ốc', nameEn: 'Spiral Flight', shortTag: 'LOA', defaultHotkeyHint: 'Skill', comboExamples: ['Flight + Spiral', 'Spiral + Meteor'] },
-  { index: 15, id: 'hunter_pursuit', nameVi: 'Truy Đuổi Kẻ Địch', nameEn: 'Hunter Pursuit', shortTag: 'TRUY', defaultHotkeyHint: 'Y', comboExamples: ['Pursuit + Flight', 'Pursuit + Teleport'] },
+  { index: 15, id: 'hunter_pursuit', nameVi: 'Truy Đuổi Kẻ Địch', nameEn: 'Hunter Pursuit', shortTag: 'TRUY', defaultHotkeyHint: 'Y', comboExamples: ['Pursuit + Flight', 'Pursuit + Wing Dash'] },
   { index: 16, id: 'aerial_chase', nameVi: 'Đuổi Theo Trên Không', nameEn: 'Aerial Chase', shortTag: 'KHÔNG', defaultHotkeyHint: 'Y (Air)', comboExamples: ['Aerial Chase + Spin', 'Pursuit + Flight'] },
-  { index: 17, id: 'shadow_movement', nameVi: 'Di Chuyển Bóng Ảnh', nameEn: 'Shadow Movement', shortTag: 'ẢNH', defaultHotkeyHint: 'Skill', comboExamples: ['Shadow + Teleport', 'Shadow + Pursuit'] },
-  { index: 18, id: 'world_travel', nameVi: 'Du Hành Bản Đồ', nameEn: 'World Travel', shortTag: 'DU', defaultHotkeyHint: 'Skill', comboExamples: ['World Travel + Landing', 'Travel + Flight'] },
+  { index: 17, id: 'shadow_movement', nameVi: 'Di Chuyển Bóng Ảnh', nameEn: 'Shadow Sprint', shortTag: 'ẢNH', defaultHotkeyHint: 'Skill', comboExamples: ['Shadow Sprint + Pursuit', 'Shadow + Slide'] },
+  { index: 18, id: 'world_travel', nameVi: 'Phi Hành Lục Địa', nameEn: 'Continental Flight', shortTag: 'PHI', defaultHotkeyHint: 'Skill', comboExamples: ['Continental Flight + Landing', 'Travel + Flight'] },
   { index: 19, id: 'god_movement', nameVi: 'Di Chuyển Thần Thánh', nameEn: 'God Movement', shortTag: 'THẦN', defaultHotkeyHint: 'Skill', comboExamples: ['God Mode + Omni Chain'] },
 ];
 

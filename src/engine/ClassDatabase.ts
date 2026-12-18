@@ -131,7 +131,7 @@ export const CLASS_DATABASE: ClassDefinition[] = [
     baseScale: 1.02,
     voiceProfile: 'male',
     fightingStyleVi: 'Kiếm ý ngự phong, liên trảm phi kiếm tầm trung-gần',
-    descriptionVi: 'Hệ phái kiếm tu tối thượng triệu hồi vạn kiếm ánh sáng và trảm kích xuyên không.',
+    descriptionVi: 'Hệ phái kiếm tu tối thượng triệu hồi vạn kiếm ánh sáng và trảm kích vô song.',
     counters: ['HẮC ÁM', 'HUYẾT MA', 'ĐỘC VƯƠNG'],
     weakTo: ['LÔI ĐẾ', 'CƠ GIỚI'],
     evolutionFocus: ['Kiếm Ảnh Phân Thân', 'Ngự Kiếm Phi Thiên', 'Vạn Kiếm Quy Tông'],

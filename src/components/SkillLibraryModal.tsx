@@ -56,6 +56,7 @@ export function SkillLibraryModal({
   const [catFilter, setCatFilter] = useState<SkillCategory9 | 'all'>('all');
   const [elemFilter, setElemFilter] = useState<SkillElement | 'all'>('all');
   const [rarityFilter, setRarityFilter] = useState<SkillRarity | 'all'>('all');
+  const [onlyRanged, setOnlyRanged] = useState(false);
   const [page, setPage] = useState(0);
   const [selectedSlot, setSelectedSlot] = useState<number>(151);
   const [bindGroup, setBindGroup] = useState<SkillGroupKey>(activeSkillGroup);
@@ -78,6 +79,7 @@ export function SkillLibraryModal({
       if (catFilter !== 'all' && sk.category9 !== catFilter) return false;
       if (elemFilter !== 'all' && sk.element !== elemFilter) return false;
       if (rarityFilter !== 'all' && sk.rarity !== rarityFilter) return false;
+      if (onlyRanged && !(sk.slot > 220 || sk.projectileSpeed > 0 || sk.castRange >= 12)) return false;
       if (!q) return true;
       return (
         sk.name.toLowerCase().includes(q) ||
@@ -87,11 +89,11 @@ export function SkillLibraryModal({
         String(sk.slot) === q
       );
     });
-  }, [allSkills, catFilter, elemFilter, rarityFilter, query]);
+  }, [allSkills, catFilter, elemFilter, rarityFilter, onlyRanged, query]);
 
   useEffect(() => {
     setPage(0);
-  }, [catFilter, elemFilter, rarityFilter, query]);
+  }, [catFilter, elemFilter, rarityFilter, onlyRanged, query]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -158,7 +160,7 @@ export function SkillLibraryModal({
                   <input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Tìm tên chiêu, mã SK-..., hoặc số thứ tự (1..220)..."
+                    placeholder={`Tìm tên chiêu, mã SK-..., hoặc số thứ tự (1..${allSkills.length})...`}
                     className="w-full rounded-lg border border-white/10 bg-[#0a0f1a] pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                   />
                 </div>
@@ -213,6 +215,16 @@ export function SkillLibraryModal({
                     {CATEGORY9_META[cat].shortLabel} ({catCounts[cat] || 0})
                   </button>
                 ))}
+                <button
+                  onClick={() => setOnlyRanged((v) => !v)}
+                  className={`px-2 py-1 rounded text-[11px] font-bold border transition-colors ${
+                    onlyRanged
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-white/5 text-emerald-300 border-emerald-400/40 hover:bg-white/10'
+                  }`}
+                >
+                  Chưởng Tầm Xa 10–22m ({allSkills.filter((s) => s.slot > 220 || s.projectileSpeed > 0 || s.castRange >= 12).length})
+                </button>
               </div>
             </div>
 
@@ -255,7 +267,7 @@ export function SkillLibraryModal({
 
                     <div className="mt-2 flex items-center justify-between text-[10px] font-mono-tabular">
                       <span className="text-amber-300">
-                        x{sk.damageMultiplier} DMG · R{sk.hitboxRadius}m · {sk.cooldown}s
+                        x{sk.damageMultiplier} DMG · Tầm {sk.castRange}m · R{sk.hitboxRadius}m
                       </span>
                       <div className="flex items-center gap-1">
                         {sk.definition.vfx.isNineStageUltimate && (
