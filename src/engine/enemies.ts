@@ -112,6 +112,7 @@ export class EnemyManager {
   private readonly matsToDispose: THREE.Material[] = [];
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly tmpVec = new THREE.Vector3();
+  private readonly bossKnockdownImmunity = new WeakMap<EnemyEntity, number>();
 
   constructor(
     private readonly terrain: TerrainSystem,
@@ -149,7 +150,7 @@ export class EnemyManager {
   }
 
   private spawnWorldPopulation() {
-    // 1. Dire Wolves patrolling Citadel Woods & East Sanctuary approaches
+    // 1. Dire Wolves patrolling Citadel Woods, Crystal Bridge & East/West approaches
     const wolfSpawns: [number, number][] = [
       [-65, 88],
       [68, 92],
@@ -157,36 +158,42 @@ export class EnemyManager {
       [62, -95],
       [620, -90],
       [-620, -110],
+      [42, -245],
+      [-48, -285],
     ];
     wolfSpawns.forEach(([x, z], idx) => this.createWolf(`wolf-${idx}`, x, z));
 
-    // 2. Obsidian Golems guarding Ancient Ruins & Western Fortress flanks
+    // 2. Obsidian Golems guarding Ancient Ruins, Crystal Bridge & East/West Flanks
     const golemSpawns: [number, number][] = [
       [-60, -440],
       [60, -440],
       [0, -510],
       [-640, -230],
       [640, -210],
+      [0, -325],
     ];
     golemSpawns.forEach(([x, z], idx) => this.createGolem(`golem-${idx}`, x, z));
 
-    // 3. Shadow Wraiths guarding Boss Coliseum flanks
+    // 3. Shadow Wraiths guarding Boss Coliseum & East/West Sanctuaries
     const wraithSpawns: [number, number][] = [
       [-115, -620],
       [115, -620],
       [-110, -740],
       [110, -740],
+      [690, -195],
+      [-690, -205],
     ];
     wraithSpawns.forEach(([x, z], idx) => this.createWraith(`wraith-${idx}`, x, z));
 
     // 4. Strictly 2 Giant Bosses with 180-second (3-minute) interval:
-    // Boss #1 spawns immediately at match start; Boss #2 spawns strictly 180s later!
+    // Boss #1 anchors Obsidian Boss Coliseum (matching gitgameproo-888-pk) and roams continent-wide;
+    // Boss #2 descends strictly 180s later near Crystal Bridge!
     this.boss2ScheduledId = 'boss-012';
     this.boss2SpawnDelaySec = 180;
     this.boss2CountdownSec = 180;
     this.boss2Spawned = false;
     this.matchElapsedSec = 0;
-    this.spawnLegendaryBoss('boss-001', 26, 64, false);
+    this.spawnLegendaryBoss('boss-001', ARENA_CENTER.x, ARENA_CENTER.y, false);
   }
 
   public getBossScheduleState() {
@@ -240,7 +247,7 @@ export class EnemyManager {
       maxHp: bossDef.maxHp,
       attackDamage: bossDef.attackDamage,
       defense: bossDef.defense,
-      moveSpeed: Math.max(ENGINE_TUNING_100.bossBaseMinSpeed, bossDef.moveSpeed * 2.65),
+      moveSpeed: Math.max(ENGINE_TUNING_100.bossBaseMinSpeed, bossDef.moveSpeed * 1.15),
       aggroRange: Math.max(ENGINE_TUNING_100.bossWorldAggroRange, bossDef.aggroRange),
       attackRange: Math.max(bossDef.attackRange * 2.0, 13.5),
       radius: Math.max(5.5, bossDef.anatomy.widthMeters * 0.65),
@@ -395,12 +402,12 @@ export class EnemyManager {
       bodyGroup,
       limbs,
       coreMat,
-      hp: 55000,
-      maxHp: 55000,
-      attackDamage: 88,
+      hp: 420_000_000,
+      maxHp: 420_000_000,
+      attackDamage: 32_000_000,
       defense: 5,
       moveSpeed: 24.0,
-      aggroRange: 120,
+      aggroRange: 185,
       attackRange: 4.2,
       radius: 1.55,
       spawnPos: new THREE.Vector3(x, y, z),
@@ -493,12 +500,12 @@ export class EnemyManager {
       bodyGroup,
       limbs: [legL, legR, armL, armR],
       coreMat,
-      hp: 120000,
-      maxHp: 120000,
-      attackDamage: 145,
+      hp: 950_000_000,
+      maxHp: 950_000_000,
+      attackDamage: 52_000_000,
       defense: 14,
       moveSpeed: 18.0,
-      aggroRange: 120,
+      aggroRange: 185,
       attackRange: 5.2,
       radius: 2.4,
       spawnPos: new THREE.Vector3(x, y, z),
@@ -574,12 +581,12 @@ export class EnemyManager {
       limbs: [robe],
       weaponPivot,
       coreMat,
-      hp: 82000,
-      maxHp: 82000,
-      attackDamage: 112,
+      hp: 640_000_000,
+      maxHp: 640_000_000,
+      attackDamage: 42_000_000,
       defense: 8,
       moveSpeed: 22.0,
-      aggroRange: 140,
+      aggroRange: 205,
       attackRange: 12.5,
       radius: 1.65,
       spawnPos: new THREE.Vector3(x, y, z),
@@ -656,18 +663,22 @@ export class EnemyManager {
           headBroken = true;
         }
       }
-      const superKnockdown = headBroken || (isCrit && effectiveAmt >= enemy.maxHp * 0.065);
+      const superKnockdown =
+        (headBroken || (isCrit && effectiveAmt >= enemy.maxHp * 0.085)) &&
+        (this.bossKnockdownImmunity.get(enemy) ?? 0) <= 0 &&
+        enemy.state !== 'windup';
       if (superKnockdown) {
-        enemy.velY = Math.max(enemy.velY ?? 0, (ENGINE_TUNING_100.bossCritLaunchVy * 1.15) / Math.sqrt(effectiveMass));
-        enemy.knockdownTimer = 0.72;
+        enemy.velY = Math.max(enemy.velY ?? 0, (ENGINE_TUNING_100.bossCritLaunchVy * 0.95) / Math.sqrt(effectiveMass));
+        enemy.knockdownTimer = 0.38;
         enemy.getUpTimer = 0;
         enemy.bossAnimState = 'knockdown';
-      } else if (effectiveCrit) {
+        this.bossKnockdownImmunity.set(enemy, 7.5);
+      } else if (effectiveCrit && (enemy.velY ?? 0) <= 0.1 && (this.bossKnockdownImmunity.get(enemy) ?? 0) <= 0) {
         enemy.velY = Math.max(enemy.velY ?? 0, ENGINE_TUNING_100.bossCritLaunchVy / Math.sqrt(effectiveMass));
-      } else if (heavyHit) {
-        enemy.velY = Math.max(enemy.velY ?? 0, ENGINE_TUNING_100.bossHeavyLaunchVy / Math.sqrt(effectiveMass));
+      } else if (heavyHit && (enemy.velY ?? 0) <= 0.1) {
+        enemy.velY = Math.max(enemy.velY ?? 0, (ENGINE_TUNING_100.bossHeavyLaunchVy * 0.75) / Math.sqrt(effectiveMass));
       }
-      enemy.hitReactionTimer = effectiveCrit ? 0.44 : heavyHit ? 0.28 : 0.16;
+      enemy.hitReactionTimer = effectiveCrit ? 0.3 : heavyHit ? 0.2 : 0.12;
 
       if (enemy.bossRig) {
         const pitchImp = (hitZone === 'head' ? -4.2 : effectiveCrit ? -3.6 : heavyHit ? -2.2 : -1.4) / Math.sqrt(effectiveMass);
@@ -705,7 +716,7 @@ export class EnemyManager {
         phaseChanged = 2;
         enemy.moveSpeed = Math.max(
           ENGINE_TUNING_100.bossPhase2MinSpeed,
-          enemy.bossDef.moveSpeed * enemy.bossDef.phases[1].speedMultiplier * 3.15,
+          enemy.bossDef.moveSpeed * enemy.bossDef.phases[1].speedMultiplier * 1.35,
         );
         enemy.specialCooldown = 0; // Unleash immediate Phase 2 skill
         enemy.bossAnimState = 'enrage';
@@ -724,7 +735,7 @@ export class EnemyManager {
         phaseChanged = 3;
         enemy.moveSpeed = Math.max(
           ENGINE_TUNING_100.bossPhase3MinSpeed,
-          enemy.bossDef.moveSpeed * enemy.bossDef.phases[2].speedMultiplier * 3.65,
+          enemy.bossDef.moveSpeed * enemy.bossDef.phases[2].speedMultiplier * 1.55,
         );
         enemy.specialCooldown = 0; // Unleash immediate Phase 3 Awakening Ultimate
         enemy.bossAnimState = 'transform';
@@ -790,7 +801,7 @@ export class EnemyManager {
     enemy.counterReady = false;
     enemy.root.visible = true;
     if (enemy.kind === 'boss' && enemy.bossDef) {
-      enemy.moveSpeed = Math.max(ENGINE_TUNING_100.bossBaseMinSpeed, enemy.bossDef.moveSpeed * 2.65);
+      enemy.moveSpeed = Math.max(ENGINE_TUNING_100.bossBaseMinSpeed, enemy.bossDef.moveSpeed * 1.15);
       enemy.bossAnimState = 'appear';
       enemy.bossRig?.applyPhaseTransform(1);
     }
@@ -807,15 +818,15 @@ export class EnemyManager {
     desiredYaw: number,
     dt: number,
     maxTurnRate: number,
-    deadzoneRad = 0.04,
+    deadzoneRad = 0.09,
   ): number {
     const diff = this.normalizeAngle(desiredYaw - e.yaw);
     if (Math.abs(diff) <= deadzoneRad) {
-      e.yawRate = (e.yawRate ?? 0) * Math.exp(-14 * dt);
+      e.yawRate = (e.yawRate ?? 0) * Math.exp(-16 * dt);
       return diff;
     }
-    const desiredRate = THREE.MathUtils.clamp(diff * 4.5, -maxTurnRate, maxTurnRate);
-    e.yawRate = THREE.MathUtils.damp(e.yawRate ?? 0, desiredRate, 11.0, dt);
+    const desiredRate = THREE.MathUtils.clamp(diff * 3.2, -maxTurnRate, maxTurnRate);
+    e.yawRate = THREE.MathUtils.damp(e.yawRate ?? 0, desiredRate, 6.5, dt);
     const maxStep = Math.abs(diff);
     const delta = THREE.MathUtils.clamp(e.yawRate * dt, -maxStep, maxStep);
     e.yaw = this.normalizeAngle(e.yaw + delta);
@@ -908,9 +919,9 @@ export class EnemyManager {
         }
       }
 
-      // Novelty penalty so Boss rotates naturally across all 8-10 skills
-      if (e.lastSkillKind === k) score -= 45;
-      if (!e.skillsUsedSet?.includes(k)) score += 18;
+      // Strong novelty penalty so Boss rotates richly across all 8+ distinct skills
+      if (e.lastSkillKind === k) score -= 68;
+      if (!e.skillsUsedSet?.includes(k)) score += 26;
       score += Math.random() * 6;
 
       if (score > bestScore) {
@@ -953,7 +964,7 @@ export class EnemyManager {
       this.boss2CountdownSec = Math.max(0, this.boss2CountdownSec - dt);
       if (this.boss2CountdownSec <= 0) {
         this.boss2Spawned = true;
-        const b2 = this.spawnLegendaryBoss(this.boss2ScheduledId, -42, -310, false);
+        const b2 = this.spawnLegendaryBoss(this.boss2ScheduledId, -36, -260, false);
         cb.onSecondBossSpawn?.(b2);
       }
     }
@@ -1062,11 +1073,13 @@ export class EnemyManager {
 
       // Boss Knockdown -> Get-Up recovery sequence
       if (e.kind === 'boss') {
+        const kdImm = this.bossKnockdownImmunity.get(e) ?? 0;
+        if (kdImm > 0) this.bossKnockdownImmunity.set(e, Math.max(0, kdImm - dt));
         if ((e.knockdownTimer ?? 0) > 0) {
           e.knockdownTimer = Math.max(0, (e.knockdownTimer ?? 0) - dt);
           e.bossAnimState = 'knockdown';
           if (e.knockdownTimer === 0) {
-            e.getUpTimer = 0.56;
+            e.getUpTimer = 0.28;
           }
         } else if ((e.getUpTimer ?? 0) > 0) {
           e.getUpTimer = Math.max(0, (e.getUpTimer ?? 0) - dt);
@@ -1126,7 +1139,7 @@ export class EnemyManager {
 
         if (
           lockedTarget &&
-          ((e.targetLockTimer ?? 0) > 0 || nearestDist > lockedDist * 0.55) &&
+          ((e.targetLockTimer ?? 0) > 0 || nearestDist > lockedDist * 0.42) &&
           lockedDist < e.aggroRange
         ) {
           targetPos = lockedTarget.pos;
@@ -1139,7 +1152,7 @@ export class EnemyManager {
           bestDist = nearestDist;
           hasLivingHero = true;
           e.targetId = nearestCand.id;
-          e.targetLockTimer = 2.6 + Math.random() * 1.4;
+          e.targetLockTimer = 3.8 + Math.random() * 1.6;
         }
       }
 
@@ -1150,10 +1163,10 @@ export class EnemyManager {
 
       const speedMult = e.slowTimer > 0 ? 0.45 : 1.0;
       const bossMaxTurnRate = e.kind === 'boss'
-        ? Math.max(1.55, Math.min(2.65, 3.1 - (e.mass ?? 1.8) * 0.35))
-        : 6.5;
+        ? Math.max(0.85, Math.min(1.65, 2.2 - (e.mass ?? 1.8) * 0.28))
+        : 4.8;
 
-      if (!hasLivingHero || (e.kind !== 'boss' && distToSpawn > e.aggroRange * 2.4)) {
+      if (!hasLivingHero || (e.kind !== 'boss' && distToSpawn > e.aggroRange * 3.0)) {
         e.state = 'patrol';
       }
 
@@ -1162,7 +1175,7 @@ export class EnemyManager {
       } else if (e.state === 'patrol') {
         e.bossAnimState = e.kind === 'boss' ? 'run' : 'idle';
         const patrolAngle = elapsed * (e.kind === 'boss' ? 0.25 : 0.45) + i * 1.8;
-        const patrolRad = e.kind === 'boss' ? 180 : 18;
+        const patrolRad = e.kind === 'boss' ? 240 : 52;
         const px = e.spawnPos.x + Math.cos(patrolAngle) * patrolRad;
         const pz = e.spawnPos.z + Math.sin(patrolAngle) * patrolRad;
         const pdx = px - e.pos.x;
@@ -1236,19 +1249,22 @@ export class EnemyManager {
         }
       } else if (e.state === 'chase') {
         let yawDelta = 0;
-        if (distToPlayer > 2.4) {
+        const turnGuardDist = e.kind === 'boss' ? Math.max(6.8, e.radius * 1.15) : 2.4;
+        if (distToPlayer > turnGuardDist) {
           yawDelta = this.steerBossYaw(e, Math.atan2(dx, dz), dt, bossMaxTurnRate);
+        } else {
+          e.yawRate = (e.yawRate ?? 0) * Math.exp(-12 * dt);
         }
 
         const aiProf = e.kind === 'boss' && e.bossDef ? BOSS_AI_PROFILES[e.bossDef.aiArchetype] : null;
         const targetAirborneHeight = targetPos.y - this.terrain.getHeightAt(targetPos.x, targetPos.z);
 
-        // High-Speed Boss Flee-Around-Map trigger -> only under sustained pressure so Boss fights actively first!
+        // High-Speed Boss Flee-Around-Map trigger -> only when heavily mobbed or wounded so Boss fights aggressively!
         if (
           e.kind === 'boss' &&
           (e.fleeCooldown ?? 0) <= 0 &&
           hasLivingHero &&
-          (nearbyEnemyCount >= 4 || (e.hp < e.maxHp * 0.85 && distToPlayer < 22))
+          (nearbyEnemyCount >= 9 || (e.hp < e.maxHp * 0.45 && distToPlayer < 22))
         ) {
           const awayAng = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 1.1;
           const fleeDist =
@@ -1264,9 +1280,9 @@ export class EnemyManager {
           }
           e.fleeTargetX = fx;
           e.fleeTargetZ = fz;
-          e.fleeWaypoints = Math.random() < 0.5 ? 1 : 0;
-          e.fleeTimer = 3.2 + Math.random() * 1.4;
-          e.fleeCooldown = 14.0 + Math.random() * 5.0;
+          e.fleeWaypoints = Math.random() < 0.4 ? 1 : 0;
+          e.fleeTimer = 2.6 + Math.random() * 1.2;
+          e.fleeCooldown = 18.0 + Math.random() * 6.0;
           e.counterReady = true;
           e.state = 'flee';
           e.bossAnimState = e.isFlying ? 'roar' : 'run';
@@ -1275,8 +1291,7 @@ export class EnemyManager {
             e.velY = Math.max(e.velY ?? 0, 12.0);
           }
           this.vfx.spawnShockwave(e.pos.x, e.pos.y + 0.8, e.pos.z, 0xf59e0b, 1.0, 12, 0.42);
-          continue;
-        }
+        } else {
 
         // Archetype-based Flight Toggle without pointless sudden drops
         if (e.kind === 'boss' && e.canFly) {
@@ -1320,8 +1335,8 @@ export class EnemyManager {
                 : 'walk';
 
         // Contextual 8-10 Skill Selector (covers close AoE, anti-air, mid charge, long beam/meteor)
-        const minSkillCd = aiProf ? Math.max(1.8, aiProf.minSkillIntervalSec * 0.72) : 2.6;
-        if (e.kind === 'boss' && e.bossDef && e.specialCooldown <= 0 && distToPlayer < 92) {
+        const minSkillCd = aiProf ? Math.max(0.95, aiProf.minSkillIntervalSec * 0.48) : 1.45;
+        if (e.kind === 'boss' && e.bossDef && e.specialCooldown <= 0 && distToPlayer < 130) {
           const chosen = this.selectContextualBossSkill(
             e,
             distToPlayer,
@@ -1412,17 +1427,19 @@ export class EnemyManager {
             (distToPlayer > 11 || targetPos.y - e.pos.y > 4) &&
             Math.random() < (aiProf ? aiProf.aggression * 2.1 : 1.85) * dt
           ) {
-            e.velY = 19.5;
-            e.vel.x += dirX * 28;
-            e.vel.z += dirZ * 28;
+            e.velY = 16.0;
+            e.vel.x += dirX * 16;
+            e.vel.z += dirZ * 16;
             e.bossAnimState = 'takeoff';
             this.vfx.spawnShockwave(e.pos.x, e.pos.y, e.pos.z, 0xf59e0b, 1.0, 9.5, 0.45);
           }
         }
+        }
       } else if (e.state === 'windup') {
         e.stateTimer -= dt;
-        if (distToPlayer > 2.4) {
-          this.steerBossYaw(e, Math.atan2(dx, dz), dt, bossMaxTurnRate * 1.45);
+        const windupTurnGuard = e.kind === 'boss' ? Math.max(6.8, e.radius * 1.15) : 2.4;
+        if (distToPlayer > windupTurnGuard) {
+          this.steerBossYaw(e, Math.atan2(dx, dz), dt, bossMaxTurnRate * 1.25);
         }
         if (e.weaponPivot) {
           e.weaponPivot.rotation.x = THREE.MathUtils.damp(e.weaponPivot.rotation.x, -1.35, 10, dt);
@@ -1449,12 +1466,15 @@ export class EnemyManager {
                 e.pos.x,
                 e.pos.y + (e.kind === 'boss' ? 5.6 : 1.6),
                 e.pos.z,
-                Math.sin(ang) * 16,
+                Math.sin(ang) * 20,
                 0,
-                Math.cos(ang) * 16,
+                Math.cos(ang) * 20,
                 skColor,
                 dmg * 0.65,
                 true,
+                e.id,
+                'monster',
+                e.kind === 'boss' ? 14.0 : 3.5,
               );
             }
           } else if (e.pendingSkill === 'slam' || e.pendingSkill === 'freeze_field') {
@@ -1534,7 +1554,20 @@ export class EnemyManager {
               const ry = this.terrain.getHeightAt(rx, rz);
               this.vfx.spawnGroundCrack(rx, ry, rz, 6.2, true);
               this.vfx.spawnDebrisDust(rx, ry, rz, 5.0, 12);
-              this.vfx.spawnProjectile(e.pos.x, e.pos.y + 1.8, e.pos.z, Math.sin(ang) * 22, 0, Math.cos(ang) * 22, skColor, dmg * 0.72, true);
+              this.vfx.spawnProjectile(
+                e.pos.x,
+                e.pos.y + 1.8,
+                e.pos.z,
+                Math.sin(ang) * 24,
+                0,
+                Math.cos(ang) * 24,
+                skColor,
+                dmg * 0.72,
+                true,
+                e.id,
+                'monster',
+                e.kind === 'boss' ? 14.0 : 3.5,
+              );
             }
           } else if (e.pendingSkill === 'chain_prison') {
             // NEW SKILL 4: Energy cage chains & magic ring around target
@@ -1612,12 +1645,15 @@ export class EnemyManager {
                 e.pos.x,
                 e.pos.y + 4.8,
                 e.pos.z,
-                Math.sin(ang) * 18,
+                Math.sin(ang) * 20,
                 -0.6,
-                Math.cos(ang) * 18,
+                Math.cos(ang) * 20,
                 skColor,
                 dmg * 0.55,
                 true,
+                e.id,
+                'monster',
+                e.kind === 'boss' ? 14.0 : 3.5,
               );
             }
           } else {

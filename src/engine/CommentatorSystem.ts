@@ -1,5 +1,4 @@
 import { AudioDirector } from './AudioDirector';
-import { buildFormantSpeechBuffer } from './VoiceSystem';
 
 export type CommentatorEventType =
   | 'match_start'
@@ -14,9 +13,10 @@ export type CommentatorEventType =
   | 'leader_killed'
   | 'scenario_end';
 
-export type CommentatorStyle = 'esports' | 'epic' | 'tactical';
+export type CommentatorStyle = 'mrbeast' | 'esports' | 'epic' | 'tactical';
 export type CommentatorGender = 'male' | 'female';
 export type CommentatorFrequency = 'low' | 'medium' | 'high';
+export type CommentatorVoiceEngine = 'auto' | 'gemini' | 'edge';
 
 export interface CommentatorSettings {
   enabled: boolean;
@@ -26,6 +26,7 @@ export interface CommentatorSettings {
   coHostGender: CommentatorGender;
   volume: number; // 0 .. 1
   frequency: CommentatorFrequency;
+  voiceEngine: CommentatorVoiceEngine;
 }
 
 export interface CommentatorLine {
@@ -46,14 +47,17 @@ interface QueuedComment {
   createdAt: number;
 }
 
+const STORAGE_KEY = 'omega_commentator_settings_v1';
+
 export const DEFAULT_COMMENTATOR_SETTINGS: CommentatorSettings = {
   enabled: true,
-  style: 'esports',
+  style: 'mrbeast',
   mainGender: 'male',
   coHostEnabled: true,
   coHostGender: 'female',
-  volume: 0.82,
+  volume: 0.92,
   frequency: 'medium',
+  voiceEngine: 'auto',
 };
 
 const PRIORITY_BY_EVENT: Record<CommentatorEventType, number> = {
@@ -71,18 +75,22 @@ const PRIORITY_BY_EVENT: Record<CommentatorEventType, number> = {
 };
 
 const COOLDOWN_BY_EVENT_MS: Record<CommentatorEventType, number> = {
-  match_start: 6000,
-  faction_intro: 8000,
-  boss_intro: 5000,
-  army_clash: 5500,
-  boss_spawn: 4500,
-  objective_captured: 4000,
-  gate_broken: 4500,
-  counterattack: 4500,
-  ultimate_skill: 3800,
-  leader_killed: 3600,
-  scenario_end: 4000,
+  match_start: 7000,
+  faction_intro: 9000,
+  boss_intro: 6500,
+  army_clash: 7500,
+  boss_spawn: 6000,
+  objective_captured: 5500,
+  gate_broken: 6000,
+  counterattack: 5500,
+  ultimate_skill: 5000,
+  leader_killed: 4500,
+  scenario_end: 5000,
 };
+
+function pickRandom(items: string[]): string {
+  return items[Math.floor(Math.random() * items.length)] || items[0] || '';
+}
 
 export class CommentatorSystem {
   private settings: CommentatorSettings = { ...DEFAULT_COMMENTATOR_SETTINGS };
@@ -98,6 +106,39 @@ export class CommentatorSystem {
   private onLineUpdate?: (line: CommentatorLine | null) => void;
   private clearTimer: number | null = null;
 
+  // Real neural TTS audio playback state (routed into WebAudio dialogue bus -> captured in video exports!)
+  private ttsCache = new Map<string, AudioBuffer>();
+  private activeSource: AudioBufferSourceNode | null = null;
+  private playbackToken = 0;
+  private geminiReady: boolean | null = null;
+
+  constructor() {
+    this.settings = this.loadSettings();
+  }
+
+  private loadSettings(): CommentatorSettings {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...DEFAULT_COMMENTATOR_SETTINGS };
+    }
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_COMMENTATOR_SETTINGS };
+      const parsed = JSON.parse(raw) as Partial<CommentatorSettings>;
+      return { ...DEFAULT_COMMENTATOR_SETTINGS, ...parsed };
+    } catch {
+      return { ...DEFAULT_COMMENTATOR_SETTINGS };
+    }
+  }
+
+  private saveSettings() {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   public attachDirector(director: AudioDirector) {
     this.director = director;
   }
@@ -111,7 +152,42 @@ export class CommentatorSystem {
   }
 
   public updateSettings(patch: Partial<CommentatorSettings>) {
+    const wasEnabled = this.settings.enabled;
     this.settings = { ...this.settings, ...patch };
+    this.saveSettings();
+    if (wasEnabled && !this.settings.enabled) {
+      this.stopImmediately();
+    }
+  }
+
+  public stopImmediately() {
+    this.playbackToken++;
+    this.queue.length = 0;
+    this.busyUntil = 0;
+    if (this.activeSource) {
+      try {
+        this.activeSource.stop();
+        this.activeSource.disconnect();
+      } catch {
+        // Ignore already stopped source
+      }
+      this.activeSource = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cancellation error
+      }
+    }
+    if (this.clearTimer !== null) {
+      window.clearTimeout(this.clearTimer);
+      this.clearTimer = null;
+    }
+    if (this.activeLine) {
+      this.activeLine = null;
+      this.onLineUpdate?.(null);
+    }
   }
 
   public getActiveLine(): CommentatorLine | null {
@@ -150,7 +226,7 @@ export class CommentatorSystem {
       this.enqueue({ event, role: 'main', priority: prio, text: mainText, createdAt: now });
     }
 
-    if (this.settings.coHostEnabled && prio >= 7) {
+    if (this.settings.coHostEnabled && prio >= 8) {
       const coText = this.formatLine(event, 'cohost', context);
       if (!this.isDuplicateRecent(coText)) {
         this.enqueue({
@@ -158,7 +234,7 @@ export class CommentatorSystem {
           role: 'cohost',
           priority: Math.max(5, prio - 1),
           text: coText,
-          createdAt: now + 100,
+          createdAt: now + 120,
         });
       }
     }
@@ -173,13 +249,12 @@ export class CommentatorSystem {
   }
 
   private enqueue(item: QueuedComment) {
-    // Drop stale items older than 4.5s and cap queue to prevent backlog spam
-    const cutoff = item.createdAt - 4500;
+    const cutoff = item.createdAt - 5500;
     this.queue = this.queue.filter((q) => q.createdAt >= cutoff);
     this.queue.push(item);
     this.queue.sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
-    if (this.queue.length > 4) {
-      this.queue.length = 4;
+    if (this.queue.length > 3) {
+      this.queue.length = 3;
     }
   }
 
@@ -191,7 +266,7 @@ export class CommentatorSystem {
     if (this.queue.length === 0) return null;
     const top = this.queue[0];
 
-    // Anti-overlap lock: wait until previous sentence finishes unless critical end/boss_intro interrupts
+    // Prevent overlapping speech unless a critical boss intro / finale interrupts
     if (now < this.busyUntil && top.priority < 9) {
       return null;
     }
@@ -200,20 +275,24 @@ export class CommentatorSystem {
     this.lastPlayedAt = now;
 
     const words = Math.max(3, top.text.split(/\s+/).length);
-    const durationMs = Math.max(1900, Math.min(3600, words * 195));
-    this.busyUntil = now + durationMs;
+    const estDurationMs = Math.max(2400, Math.min(5400, words * 235));
+    this.busyUntil = now + estDurationMs;
 
     this.recentTexts.push(top.text);
-    if (this.recentTexts.length > 8) this.recentTexts.shift();
+    if (this.recentTexts.length > 10) this.recentTexts.shift();
 
     const speaker =
       top.role === 'main'
-        ? this.settings.mainGender === 'female'
-          ? 'BLV Chính · Linh Chi'
-          : 'BLV Chính · Minh Quân'
+        ? this.settings.style === 'mrbeast'
+          ? this.settings.mainGender === 'female'
+            ? 'MC Hype · Linh Nhi'
+            : 'MC Hype · Phong Beast'
+          : this.settings.mainGender === 'female'
+            ? 'BLV Chính · Linh Chi'
+            : 'BLV Chính · Minh Quân'
         : this.settings.coHostGender === 'female'
-          ? 'Phân Tích Viên · Thảo Vy'
-          : 'Phân Tích Viên · Hoàng Long';
+          ? 'Đồng Hành · Thảo Vy'
+          : 'Đồng Hành · Hoàng Long';
 
     const line: CommentatorLine = {
       id: this.lineSeq++,
@@ -237,11 +316,195 @@ export class CommentatorSystem {
           this.activeLine = null;
           this.onLineUpdate?.(null);
         }
-      }, durationMs + 400);
+      }, estDurationMs + 900);
     }
 
-    this.speakBroadcastAudio(line);
+    void this.speakNeuralBroadcastAudio(line);
     return line;
+  }
+
+  private async ensureGeminiStatus(): Promise<boolean> {
+    if (this.geminiReady !== null) return this.geminiReady;
+    try {
+      const res = await fetch('/api/tts/status');
+      if (res.ok) {
+        const data = (await res.json()) as { geminiReady?: boolean };
+        this.geminiReady = Boolean(data.geminiReady);
+        return this.geminiReady;
+      }
+    } catch {
+      // Ignore network probe failure
+    }
+    this.geminiReady = false;
+    return false;
+  }
+
+  private getStylePromptForLine(line: CommentatorLine): string {
+    if (line.style === 'mrbeast') {
+      return line.role === 'main'
+        ? 'Giọng nam/nữ YouTuber Việt Nam kiểu MrBeast cực kỳ năng lượng, hào hứng bùng nổ, nói nhanh dứt khoát, nhấn mạnh cảm xúc kinh ngạc như thật, cuốn hút người xem từ giây đầu tiên!'
+        : 'Giọng bình luận viên Việt Nam trẻ trung, bất ngờ phấn khích, tung hứng tự nhiên như bạn quay cùng trong video MrBeast!';
+    }
+    if (line.style === 'epic') {
+      return 'Giọng bình luận viên sử thi Việt Nam trầm hùng, giàu cảm xúc, đầy uy lực điện ảnh!';
+    }
+    if (line.style === 'tactical') {
+      return 'Giọng bình luận viên Esports Việt Nam sắc sảo, rõ ràng, chuyên nghiệp và cuốn hút.';
+    }
+    return 'Giọng bình luận viên Esports Việt Nam sôi động, máu lửa, tăng tốc kịch tính khi giao tranh!';
+  }
+
+  private async fetchNeuralBuffer(
+    ctx: AudioContext,
+    line: CommentatorLine,
+    provider: 'gemini' | 'edge',
+  ): Promise<AudioBuffer | null> {
+    const gender = line.role === 'main' ? this.settings.mainGender : this.settings.coHostGender;
+    const voice =
+      provider === 'gemini'
+        ? gender === 'female'
+          ? 'Kore'
+          : line.style === 'mrbeast'
+            ? 'Puck'
+            : 'Fenrir'
+        : gender === 'female'
+          ? 'vi-VN-HoaiMyNeural'
+          : 'vi-VN-NamMinhNeural';
+    const rate = line.style === 'mrbeast' ? 1.16 : line.style === 'esports' ? 1.12 : line.style === 'epic' ? 0.98 : 1.05;
+    const cacheKey = `${provider}:${voice}:${line.style}:${line.text}`;
+    const cached = this.ttsCache.get(cacheKey);
+    if (cached && cached.sampleRate === ctx.sampleRate) {
+      return cached;
+    }
+
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: line.text,
+        provider,
+        voice,
+        rate,
+        style: this.getStylePromptForLine(line),
+      }),
+    });
+    if (!res.ok) return null;
+    const arr = await res.arrayBuffer();
+    if (arr.byteLength < 256) return null;
+    const decoded = await ctx.decodeAudioData(arr.slice(0));
+    if (this.ttsCache.size >= 36) {
+      const oldest = this.ttsCache.keys().next().value;
+      if (oldest) this.ttsCache.delete(oldest);
+    }
+    this.ttsCache.set(cacheKey, decoded);
+    return decoded;
+  }
+
+  private playDecodedBroadcastBuffer(ctx: AudioContext, buf: AudioBuffer, line: CommentatorLine) {
+    if (!this.director || !this.settings.enabled || this.director.isMuted()) return;
+    const dialogueBus = this.director.mixer.getBusNode('dialogue') || ctx.destination;
+
+    // Stop any previous active line smoothly
+    if (this.activeSource) {
+      try {
+        this.activeSource.stop();
+        this.activeSource.disconnect();
+      } catch {
+        // Ignore already ended
+      }
+      this.activeSource = null;
+    }
+
+    // Sidechain ducking timed precisely to real audio duration!
+    this.director.mixer.triggerDucking(0.38, Math.max(1.2, buf.duration + 0.25));
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.busyUntil = Math.max(this.busyUntil, nowPerf + buf.duration * 1000 + 250);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    // Punchy broadcast YouTuber vocal chain (warm low-mid + crisp 3.2 kHz presence)
+    const warmth = ctx.createBiquadFilter();
+    warmth.type = 'lowshelf';
+    warmth.frequency.setValueAtTime(175, ctx.currentTime);
+    warmth.gain.setValueAtTime(2.5, ctx.currentTime);
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.setValueAtTime(3200, ctx.currentTime);
+    presence.Q.setValueAtTime(1.1, ctx.currentTime);
+    presence.gain.setValueAtTime(3.2, ctx.currentTime);
+
+    const g = ctx.createGain();
+    const vol = Math.max(0.05, Math.min(1.5, this.settings.volume * 1.18));
+    g.gain.setValueAtTime(vol, ctx.currentTime);
+
+    src.connect(warmth).connect(presence).connect(g).connect(dialogueBus);
+    src.onended = () => {
+      if (this.activeSource === src) this.activeSource = null;
+      try {
+        src.disconnect();
+        warmth.disconnect();
+        presence.disconnect();
+        g.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
+
+    this.activeSource = src;
+    src.start(ctx.currentTime);
+
+    if (typeof window !== 'undefined' && this.activeLine?.id === line.id) {
+      if (this.clearTimer !== null) window.clearTimeout(this.clearTimer);
+      this.clearTimer = window.setTimeout(() => {
+        if (this.activeLine?.id === line.id) {
+          this.activeLine = null;
+          this.onLineUpdate?.(null);
+        }
+      }, Math.ceil(buf.duration * 1000) + 550);
+    }
+  }
+
+  private async speakNeuralBroadcastAudio(line: CommentatorLine) {
+    if (!this.settings.enabled || this.director?.isMuted()) return;
+    const token = ++this.playbackToken;
+    const ctx = this.director?.mixer.ensureContext();
+    if (!ctx) {
+      this.speakFallbackBrowserTts(line);
+      return;
+    }
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const engine = this.settings.voiceEngine;
+    const useGeminiFirst =
+      engine === 'gemini' || (engine === 'auto' && (await this.ensureGeminiStatus()));
+    const providers: Array<'gemini' | 'edge'> = useGeminiFirst ? ['gemini', 'edge'] : ['edge'];
+
+    for (const provider of providers) {
+      if (token !== this.playbackToken || !this.settings.enabled || this.director?.isMuted()) {
+        return;
+      }
+      try {
+        const buf = await this.fetchNeuralBuffer(ctx, line, provider);
+        if (token !== this.playbackToken || !this.settings.enabled || this.director?.isMuted()) {
+          return;
+        }
+        if (buf) {
+          this.playDecodedBroadcastBuffer(ctx, buf, line);
+          return;
+        }
+      } catch {
+        // Try fallback provider cleanly
+      }
+    }
+
+    // Last-resort offline fallback
+    if (token === this.playbackToken && this.settings.enabled && !this.director?.isMuted()) {
+      this.speakFallbackBrowserTts(line);
+    }
   }
 
   private resolveVietnameseVoice(): SpeechSynthesisVoice | null {
@@ -255,65 +518,32 @@ export class CommentatorSystem {
     );
   }
 
-  private speakBroadcastAudio(line: CommentatorLine) {
-    if (this.director?.isMuted()) return;
+  private speakFallbackBrowserTts(line: CommentatorLine) {
+    if (!this.settings.enabled || this.director?.isMuted()) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const gender = line.role === 'main' ? this.settings.mainGender : this.settings.coHostGender;
-
-    // Gentle sidechain ducking on background music while commentator speaks
     this.director?.mixer.triggerDucking(0.45, 2.2);
-
-    // 1. Real audible Vietnamese SpeechSynthesis broadcast
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        const synth = window.speechSynthesis;
-        if (line.role === 'main') {
-          synth.cancel();
-        }
-        const utter = new SpeechSynthesisUtterance(line.text);
-        const viVoice = this.resolveVietnameseVoice();
-        if (viVoice) {
-          utter.voice = viVoice;
-          utter.lang = viVoice.lang || 'vi-VN';
-        } else {
-          utter.lang = 'vi-VN';
-        }
-        utter.pitch = gender === 'female' ? 1.16 : 0.94;
-        utter.rate =
-          this.settings.style === 'esports' ? 1.08 : this.settings.style === 'epic' ? 0.95 : 1.02;
-        const masterScale = this.director
-          ? Math.max(0.35, this.director.mixer.settings.masterVolume)
-          : 1.0;
-        utter.volume = Math.max(0.2, Math.min(1.0, this.settings.volume * masterScale));
-        synth.speak(utter);
-      } catch {
-        // Ignore TTS restrictions if browser blocks autoplay before user gesture
+    try {
+      const synth = window.speechSynthesis;
+      if (line.role === 'main') synth.cancel();
+      const utter = new SpeechSynthesisUtterance(line.text);
+      const viVoice = this.resolveVietnameseVoice();
+      if (viVoice) {
+        utter.voice = viVoice;
+        utter.lang = viVoice.lang || 'vi-VN';
+      } else {
+        utter.lang = 'vi-VN';
       }
+      utter.pitch = gender === 'female' ? 1.18 : 0.96;
+      utter.rate = line.style === 'mrbeast' ? 1.16 : line.style === 'esports' ? 1.1 : 1.0;
+      const masterScale = this.director
+        ? Math.max(0.35, this.director.mixer.settings.masterVolume)
+        : 1.0;
+      utter.volume = Math.max(0.2, Math.min(1.0, this.settings.volume * masterScale));
+      synth.speak(utter);
+    } catch {
+      // Ignore browser speech blocks before gesture
     }
-
-    // 2. Subtle WebAudio dialogue track cue for export stream sync
-    if (!this.director) return;
-    const route = this.director.mixer.allocateRoute('dialogue', 1.6, {
-      priority: 9,
-      bypassCulling: true,
-      reverbSend: 0.06,
-    });
-    if (!route) return;
-
-    const { ctx, now, input } = route;
-    const buf = buildFormantSpeechBuffer(ctx, line.text, {
-      pitchHz: gender === 'female' ? 238 : 142,
-      formant1Hz: gender === 'female' ? 710 : 530,
-      formant2Hz: gender === 'female' ? 1960 : 1460,
-      rate: this.settings.style === 'esports' ? 1.15 : this.settings.style === 'epic' ? 0.94 : 1.02,
-      timbre: this.settings.style === 'esports' ? 'bright' : 'warm',
-    });
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.02, Math.min(1.0, this.settings.volume)) * 0.14, now);
-    src.connect(g).connect(input);
-    src.start(now);
   }
 
   private formatLine(
@@ -328,13 +558,35 @@ export class CommentatorSystem {
     },
   ): string {
     const actor = ctx?.actorName || 'Chủ Tướng';
-    const target = ctx?.targetName || 'Boss Huyền Thoại';
+    const target = ctx?.targetName || 'Boss Khổng Lồ';
     const skill = ctx?.skillName || 'Tuyệt Kỹ Tối Thượng';
-    const scenario = ctx?.scenarioName || 'Đại Chiến Huyền Thoại';
-    const faction = ctx?.factionName || 'Liên Minh Đại Lục';
+    const scenario = ctx?.scenarioName || 'Đại Chiến 100 Cao Thủ';
+    const faction = ctx?.factionName || 'Liên Minh';
     const style = this.settings.style;
 
     if (role === 'cohost') {
+      if (style === 'mrbeast') {
+        switch (event) {
+          case 'boss_intro':
+          case 'boss_spawn':
+            return pickRandom([
+              `Ôi trời ơi! Con ${target} kia to gấp mười lần bình thường luôn anh em!`,
+              `Không đùa đâu, một hit của ${target} có khi bay luôn nửa bản đồ đấy!`,
+            ]);
+          case 'ultimate_skill':
+            return pickRandom([
+              `Khoan đã! Cả bầu trời vừa nổ tung vì ${skill} luôn kìa!`,
+              `Tôi nổi da gà rồi đấy! Sát thương vừa rồi đúng là không tưởng!`,
+            ]);
+          case 'scenario_end':
+            return pickRandom([
+              `Video hôm nay đúng là điên rồ nhất lịch sử luôn!`,
+              `Hết nước chấm anh em ơi, một trận chiến quá xứng đáng!`,
+            ]);
+          default:
+            return `Nhìn xem không ai chịu lùi một bước nào, quá cháy luôn!`;
+        }
+      }
       switch (event) {
         case 'boss_intro':
         case 'boss_spawn':
@@ -347,6 +599,61 @@ export class CommentatorSystem {
           return `Sự phối hợp giữa di chuyển cơ động và dồn sát thương đã định đoạt hoàn toàn trận đánh này!`;
         default:
           return `Nhịp độ trận chiến đang được đẩy lên cực đại, các cánh quân liên tục va chạm!`;
+      }
+    }
+
+    // MrBeast-style viral Vietnamese hype commentary (DEFAULT)
+    if (style === 'mrbeast') {
+      switch (event) {
+        case 'match_start':
+          return pickRandom([
+            `Chào mừng anh em đến với thử thách điên rồ nhất hôm nay: ${scenario}! Ai sống sót cuối cùng sẽ trở thành Huyền Thoại!`,
+            `Khoan đã! Một trăm cao thủ đang lao thẳng vào nhau trong ${scenario}! Không chớp mắt nổi một giây đâu!`,
+          ]);
+        case 'faction_intro':
+          return pickRandom([
+            `Nhìn kìa! Đội quân ${faction} vừa bước ra với sát khí ngút trời! Liệu họ có trụ nổi năm phút không?!`,
+          ]);
+        case 'boss_intro':
+        case 'boss_spawn':
+          return pickRandom([
+            `Ôi không, dừng lại hết! ${target} vừa rơi thẳng xuống giữa chiến trường! Chạy mau anh em ơi!`,
+            `Không thể tin nổi! Hai con trùm khổng lồ xuất hiện, và ${target} đang săn lùng tất cả mọi người!`,
+            `Coi chừng cái đầu của nó! ${target} vừa gầm rung cả bản đồ rồi!`,
+          ]);
+        case 'army_clash':
+          return pickRandom([
+            `BÙM! Một trăm tướng va chạm trực diện! Kỹ năng bay rợp trời, không ai kịp nhìn thấy gì luôn!`,
+            `Hỗn chiến toàn tập! Cả bản đồ đang rung chuyển theo từng cú chém!`,
+          ]);
+        case 'objective_captured':
+          return pickRandom([
+            `Quá đỉnh! ${actor} vừa cướp trắng cứ điểm ngay trước mũi cả đội địch!`,
+          ]);
+        case 'gate_broken':
+          return pickRandom([
+            `TOANG RỒI! Cổng thành vỡ tan tành! Tất cả lao thẳng vào trong đi!`,
+          ]);
+        case 'counterattack':
+          return pickRandom([
+            `Chờ đã, chờ đã! ${actor} vừa lật kèo không tưởng! Từ thua biến thành thắng ngay trong một giây!`,
+            `Không ai tin nổi chuyện vừa xảy ra! ${actor} phản công cực gắt, đẩy bay cả đám!`,
+          ]);
+        case 'ultimate_skill':
+          return pickRandom([
+            `Ồ Ồ Ồ! ${actor} vừa xả ${skill}! Nhìn cái vụ nổ đó đi, điên rồ thực sự!`,
+            `Mọi người nhìn lên trời kìa! ${actor} tung ${skill} thổi bay cả chiến trường!`,
+          ]);
+        case 'leader_killed':
+          return pickRandom([
+            `BẤT NGỜ CHƯA! ${actor} vừa tiễn ${target} lên bảng đếm số ngay giữa vòng vây!`,
+            `Quá ảo ma! ${target} vừa gục ngã dưới tay ${actor}!`,
+          ]);
+        case 'scenario_end':
+          return pickRandom([
+            `KHÔNG THỂ TIN NỔI! ${actor} đã chiến thắng ${scenario}! Bấm like ngay nếu anh em muốn trận sau còn khủng hơn nữa!`,
+            `KẾT THÚC RỒI! ${actor} là người sống sót cuối cùng trong ${scenario}! Quá xứng đáng!`,
+          ]);
       }
     }
 
@@ -432,6 +739,7 @@ export class CommentatorSystem {
     return {
       enabled: this.settings.enabled,
       style: this.settings.style,
+      voiceEngine: this.settings.voiceEngine,
       coHostEnabled: this.settings.coHostEnabled,
       queueLength: this.queue.length,
       lastPlayedAt: this.lastPlayedAt,
@@ -440,12 +748,8 @@ export class CommentatorSystem {
   }
 
   public dispose() {
-    if (this.clearTimer !== null) {
-      window.clearTimeout(this.clearTimer);
-      this.clearTimer = null;
-    }
-    this.queue.length = 0;
-    this.activeLine = null;
+    this.stopImmediately();
+    this.ttsCache.clear();
     this.director = null;
   }
 }

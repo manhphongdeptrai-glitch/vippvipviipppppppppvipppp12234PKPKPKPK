@@ -48,6 +48,7 @@ export interface TerrainSystem {
     uTime: { value: number };
     uSkyColor: { value: THREE.Color };
     uSunDir: { value: THREE.Vector3 };
+    uFastMode: { value: number };
   };
   seed: number;
   getHeightAt: (x: number, z: number) => number;
@@ -315,9 +316,10 @@ export function createTerrainSystem(
     uTime: { value: 0 },
     uSkyColor: { value: new THREE.Color(0x8ecae6) },
     uSunDir: { value: new THREE.Vector3(0.45, 0.75, 0.35).normalize() },
+    uFastMode: { value: 0 },
   };
 
-  const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE * 0.88, 220, 64, 12);
+  const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE * 0.88, 220, 36, 6);
   waterGeo.rotateX(-Math.PI / 2);
   const waterMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -325,13 +327,14 @@ export function createTerrainSystem(
     uniforms: waterUniforms,
     vertexShader: `
       uniform float uTime;
+      uniform float uFastMode;
       varying vec3 vWorldPos;
-      varying vec2 vUv;
       void main() {
-        vUv = uv;
         vec3 pos = position;
-        float wave = sin(pos.x * 0.16 + uTime * 2.1) * 0.08 + cos(pos.z * 0.24 - uTime * 1.7) * 0.06;
-        pos.y += wave;
+        if (uFastMode < 0.5) {
+          float wave = sin(pos.x * 0.16 + uTime * 2.1) * 0.08 + cos(pos.z * 0.24 - uTime * 1.7) * 0.06;
+          pos.y += wave;
+        }
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -339,12 +342,22 @@ export function createTerrainSystem(
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform float uFastMode;
       uniform vec3 uSkyColor;
       uniform vec3 uSunDir;
       varying vec3 vWorldPos;
-      varying vec2 vUv;
 
       void main() {
+        vec3 deepWater = vec3(0.04, 0.24, 0.38);
+        vec3 shallowWater = vec3(0.09, 0.52, 0.64);
+        if (uFastMode > 0.5) {
+          vec2 p = vWorldPos.xz * 0.14;
+          float ripple = sin(p.x * 1.8 + uTime * 1.4) * 0.5 + 0.5;
+          vec3 col = mix(deepWater, shallowWater, 0.35 + ripple * 0.25);
+          col = mix(col, uSkyColor, 0.28);
+          gl_FragColor = vec4(col, 0.84);
+          return;
+        }
         vec2 p = vWorldPos.xz * 0.18;
         float r1 = sin(p.x * 2.1 + uTime * 1.6) * cos(p.y * 1.9 - uTime * 1.3);
         float r2 = sin((p.x + p.y) * 3.4 - uTime * 2.2);
@@ -353,8 +366,6 @@ export function createTerrainSystem(
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(dot(viewDir, n), 0.0), 3.0);
 
-        vec3 deepWater = vec3(0.04, 0.24, 0.38);
-        vec3 shallowWater = vec3(0.09, 0.52, 0.64);
         vec3 col = mix(deepWater, shallowWater, 0.45 + 0.25 * r1);
         col = mix(col, uSkyColor, clamp(fresnel * 0.78, 0.12, 0.82));
 

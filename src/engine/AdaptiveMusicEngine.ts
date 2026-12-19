@@ -266,7 +266,36 @@ export class AdaptiveMusicEngine {
     const isOffbeat = step % 2 === 1;
     const q = this.mixer.settings.soundQuality;
 
-    // 1. Taiko / War Percussion Layer (controlled by mood + combat intensity)
+    // 1. Real Sampled Kick & War Percussion Layer (from 150-Kick library + sidechain pump)
+    const kickBus = this.mixer.getBusNode('kick') || musicBus;
+    const bassBus = this.mixer.getBusNode('bass') || musicBus;
+    const kickCatByMood: Record<MusicMood, string> = {
+      exploration: 'sub_bass',
+      adventure: 'epic_war',
+      combat: 'deep_techno',
+      intense_combat: 'hard_techno',
+      chase: 'punchy_club',
+      aerial_combat: 'hybrid_electronic',
+      boss: 'massive_boss',
+      final_boss: 'explosive_trailer',
+      victory: 'epic_war',
+      defeat: 'dark_ritual',
+      cinematic: 'cinematic_impact',
+    };
+    const bassCatByMood: Record<MusicMood, string> = {
+      exploration: 'deep_sub',
+      adventure: 'hybrid_orchestral',
+      combat: 'techno_rolling',
+      intense_combat: 'industrial',
+      chase: 'acid',
+      aerial_combat: 'reece',
+      boss: 'monster',
+      final_boss: 'dragon',
+      victory: 'cinematic_dark',
+      defeat: 'cinematic_dark',
+      cinematic: 'massive_impact',
+    };
+
     const percLevel = cfg.layers.percussion * (0.45 + this.intensity * 0.65);
     if (percLevel > 0.05) {
       const hitKick =
@@ -276,12 +305,53 @@ export class AdaptiveMusicEngine {
         (cfg.patternAccent === 'march' && step % 4 === 0);
 
       if (hitKick) {
-        this.playDrumHit(ctx, musicBus, now, isDownbeat ? 96 : 122, isDownbeat ? 0.24 : 0.16, percLevel * 0.22);
+        const kickVol = Math.min(0.95, percLevel * (isDownbeat ? 1.15 : 0.85));
+        const playedSample = this.mixer.assetBank.playCategorySample(
+          ctx,
+          kickBus,
+          'KICK',
+          kickCatByMood[this.mood],
+          {
+            gain: kickVol * 0.55,
+            pitchMin: isDownbeat ? 0.96 : 1.0,
+            pitchMax: isDownbeat ? 1.03 : 1.08,
+            groupKey: 'music_kick',
+            maxGroupPolyphony: 4,
+          },
+        );
+        if (playedSample) {
+          this.mixer.triggerKickSidechain(isDownbeat ? 0.44 : 0.28, isDownbeat ? 0.16 : 0.11);
+        } else {
+          // Instant zero-latency procedural fallback while OGG buffers finish warming
+          this.playDrumHit(ctx, kickBus, now, isDownbeat ? 96 : 122, isDownbeat ? 0.24 : 0.16, percLevel * 0.22);
+        }
       }
 
       if (q !== 'low' && ((cfg.patternAccent === 'boss' && isOffbeat) || (cfg.patternAccent === 'battle' && step % 4 === 2))) {
         this.playPercTick(ctx, musicBus, now, percLevel * 0.08);
       }
+    }
+
+    // 1b. Real Sampled Bass Layer (from 150-Bass library, ducked cleanly under Kick)
+    const bassHit =
+      (cfg.patternAccent === 'boss' && (step % 4 === 2 || step % 8 === 7)) ||
+      (cfg.patternAccent === 'battle' && (step % 4 === 2 || step % 8 === 6)) ||
+      (cfg.patternAccent === 'march' && step % 8 === 4) ||
+      (cfg.patternAccent === 'fanfare' && isDownbeat);
+    if (bassHit && percLevel > 0.06 && q !== 'low') {
+      this.mixer.assetBank.playCategorySample(
+        ctx,
+        bassBus,
+        'BASS',
+        bassCatByMood[this.mood],
+        {
+          gain: Math.min(0.62, percLevel * 0.65),
+          pitchMin: 0.96,
+          pitchMax: 1.04,
+          groupKey: 'music_bass',
+          maxGroupPolyphony: 2,
+        },
+      );
     }
 
     // 2. Strings Harmony Arpeggio / Ostinato

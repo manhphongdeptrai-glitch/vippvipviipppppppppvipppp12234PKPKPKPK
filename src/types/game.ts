@@ -111,6 +111,21 @@ export interface TargetFrameInfo {
   hp: number;
   maxHp: number;
   kind: 'rival' | 'monster' | 'boss';
+  evolutionTier?: EvolutionTier;
+  rankName?: string;
+  rankColor?: string;
+}
+
+export interface OverheadRankTag {
+  id: string;
+  name: string;
+  team: 'teamA' | 'teamB' | 'boss';
+  tier: EvolutionTier;
+  rankName: string;
+  badgeColor: string;
+  x: number;
+  y: number;
+  isPlayer: boolean;
 }
 
 export interface SpeechBubble {
@@ -133,6 +148,8 @@ export interface StreamSlotInfo {
   hpPct: number;
   activeSkill: string;
   heat: number;
+  evolutionTier?: EvolutionTier;
+  rankName?: string;
 }
 
 export interface HudSnapshot {
@@ -273,6 +290,7 @@ export interface HudSnapshot {
   capturedTowersTeamB?: number;
   destroyedStructuresCount?: number;
   activeTacticName?: string;
+  quality?: GraphicsQuality;
   cutscene?: {
     active: boolean;
     kind: 'sky_lineup' | 'high_ground_ambush';
@@ -297,6 +315,7 @@ export interface HudSnapshot {
     completedCount: number;
   } | null;
   lastFinisherBanner?: string | null;
+  overheadTags?: OverheadRankTag[];
 }
 
 export interface SceneNodeSummary {

@@ -299,8 +299,11 @@ export class VfxSystem {
 
   private isSoftwareGl = false;
   private quality: GraphicsQuality = 'high';
-  private activeParticleBudget = 950;
+  private activeParticleBudget = 640;
   private activeParticleCount = 0;
+  private activeTelegraphCount = 0;
+  private activeProjectileCount = 0;
+  private readonly _telegraphHit = { cx: 0, cz: 0, radius: 0 };
   private envImpactCb?: (x: number, y: number, z: number, radius: number) => void;
   private ambientFrameSkip = 0;
   private lightFlashes: LightFlashSlot[] = [];
@@ -321,6 +324,8 @@ export class VfxSystem {
   private readonly _toCam = new THREE.Vector3();
   private readonly _side = new THREE.Vector3();
   private readonly _fallbackCam = new THREE.Vector3(0, 14, 28);
+  private readonly _camPos = new THREE.Vector3(0, 14, 28);
+  private _camReady = false;
   private readonly streakMat: THREE.MeshBasicMaterial;
   private readonly geosToDispose: THREE.BufferGeometry[] = [];
   private readonly matsToDispose: THREE.Material[] = [];
@@ -1131,6 +1136,26 @@ export class VfxSystem {
     return this.activeParticleBudget;
   }
 
+  public hasActiveProjectiles(): boolean {
+    return this.activeProjectileCount > 0;
+  }
+
+  public setAdaptiveParticleCapRatio(ratio: number) {
+    const base =
+      this.quality === 'low'
+        ? 180
+        : this.quality === 'medium'
+          ? 340
+          : this.quality === 'high'
+            ? 520
+            : this.quality === 'ultra'
+              ? 820
+              : 1100;
+    const clamped = Math.max(0.4, Math.min(1.0, ratio));
+    const capped = Math.round(base * clamped);
+    this.activeParticleBudget = this.isSoftwareGl ? Math.min(capped, 360) : capped;
+  }
+
   private createStreakSlot(): StreakMeshSlot {
     const positions = new Float32Array(18);
     const colors = new Float32Array(18);
@@ -1209,6 +1234,13 @@ export class VfxSystem {
     slot.mesh.visible = true;
   }
 
+  private isNearCamera(x: number, z: number, maxDistSq = 135 * 135): boolean {
+    if (!this._camReady) return true;
+    const dx = x - this._camPos.x;
+    const dz = z - this._camPos.z;
+    return dx * dx + dz * dz <= maxDistSq;
+  }
+
   /** Spawn rotating GLSL Magic Sigil Circle on ground */
   public spawnMagicCircle(
     x: number,
@@ -1218,6 +1250,7 @@ export class VfxSystem {
     radius = 4.5,
     duration = 1.15,
   ) {
+    if (!this.isNearCamera(x, z, 165 * 165)) return;
     for (let i = 0; i < MAX_CIRCLES; i++) {
       const c = this.magicCircles[i];
       if (!c.active) {
@@ -1414,6 +1447,7 @@ export class VfxSystem {
   }
 
   public spawnDebrisDust(x: number, y: number, z: number, radius = 3.5, count = 10) {
+    if (!this.isNearCamera(x, z, 135 * 135)) return;
     this.spawnBurst(x, y + 0.35, z, 0xa8a29e, Math.max(8, count), 7.5, 1.15, -4);
     this.spawnShockwave(x, y, z, 0xd6d3d1, 0.5, radius * 1.15, 0.45);
     this.envImpactCb?.(x, y, z, radius);
@@ -1578,6 +1612,7 @@ export class VfxSystem {
   }
 
   public spawnAfterimage(x: number, y: number, z: number, yaw: number, colorHex: number) {
+    if (!this.isNearCamera(x, z, 135 * 135)) return;
     let slot = this.afterimages.find((a) => !a.active);
     if (!slot) slot = this.afterimages[0];
     slot.active = true;
@@ -1694,6 +1729,7 @@ export class VfxSystem {
     size = 1.0,
     gravity = -11,
   ) {
+    if (!this.isNearCamera(x, z, 135 * 135)) return;
     let spawned = 0;
     const limit = Math.min(MAX_PARTICLES, this.activeParticleBudget);
     for (let i = 0; i < limit && spawned < count; i++) {
@@ -1729,6 +1765,7 @@ export class VfxSystem {
     endScale = 7.5,
     duration = 0.48,
   ) {
+    if (!this.isNearCamera(x, z, 165 * 165)) return;
     for (let i = 0; i < MAX_SHOCKWAVES; i++) {
       const sw = this.shockwaves[i];
       if (!sw.active) {
@@ -1761,6 +1798,32 @@ export class VfxSystem {
         return;
       }
     }
+  }
+
+  /** Lightweight O(1)-fast-exit query used by AI heroes to detect & evade incoming Boss AoE telegraphs */
+  public getActiveTelegraphDanger(
+    x: number,
+    z: number,
+    margin = 2.0,
+  ): { cx: number; cz: number; radius: number } | null {
+    if (this.activeTelegraphCount === 0) return null;
+    for (let i = 0; i < MAX_TELEGRAPHS; i++) {
+      const t = this.telegraphs[i];
+      if (!t.active) continue;
+      const cx = t.mesh.position.x;
+      const cz = t.mesh.position.z;
+      const r = t.mesh.scale.x;
+      const limit = r + margin;
+      const dx = x - cx;
+      const dz = z - cz;
+      if (dx * dx + dz * dz <= limit * limit) {
+        this._telegraphHit.cx = cx;
+        this._telegraphHit.cz = cz;
+        this._telegraphHit.radius = r;
+        return this._telegraphHit;
+      }
+    }
+    return null;
   }
 
   public spawnProjectile(
@@ -1888,10 +1951,14 @@ export class VfxSystem {
     targetLookup?: (id: string) => THREE.Vector3 | null,
   ) {
     const camPos = cameraPos || this._fallbackCam;
+    if (cameraPos) {
+      this._camPos.copy(cameraPos);
+      this._camReady = true;
+    }
     const vfxScale = getVfxIntensity();
 
-    // 0. Ambient Floating Spirit Embers (updated every 3rd frame for low CPU overhead)
-    this.ambientFrameSkip = (this.ambientFrameSkip + 1) % 3;
+    // 0. Ambient Floating Spirit Embers (updated every 4th frame for low CPU overhead)
+    this.ambientFrameSkip = (this.ambientFrameSkip + 1) & 3;
     if (this.ambientFrameSkip === 0) {
       for (let i = 0; i < AMBIENT_EMBERS; i++) {
         const s = this.ambientSeeds[i];
@@ -1906,10 +1973,11 @@ export class VfxSystem {
       this.ambientInst.instanceMatrix.needsUpdate = true;
     }
 
-    // 1. Update Instanced Particles
+    // 1. Update Instanced Particles with High-Water-Mark Buffer Upload
     let anyParticle = false;
     let activeCount = 0;
-    const loopLimit = Math.min(MAX_PARTICLES, Math.max(this.activeParticleBudget, 680));
+    let maxIdx = -1;
+    const loopLimit = Math.min(MAX_PARTICLES, Math.max(24, this.activeParticleBudget));
     for (let i = 0; i < loopLimit; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -1921,9 +1989,11 @@ export class VfxSystem {
         this.dummy.scale.setScalar(0.0001);
         this.dummy.updateMatrix();
         this.particleInst.setMatrixAt(i, this.dummy.matrix);
+        if (i > maxIdx) maxIdx = i;
         continue;
       }
       activeCount++;
+      if (i > maxIdx) maxIdx = i;
 
       if (p.attractK !== 0) {
         const dx = p.x - p.tx;
@@ -1955,10 +2025,17 @@ export class VfxSystem {
       this.particleInst.setColorAt(i, this.pColor);
     }
     this.activeParticleCount = activeCount;
+    const renderCount = maxIdx >= 0 ? Math.min(MAX_PARTICLES, maxIdx + 1) : 0;
+    this.particleInst.count = renderCount;
     if (anyParticle) {
+      const uploadCount = Math.max(1, renderCount);
       this.particleInst.instanceMatrix.needsUpdate = true;
+      this.particleInst.instanceMatrix.clearUpdateRanges();
+      this.particleInst.instanceMatrix.addUpdateRange(0, uploadCount * 16);
       if (this.particleInst.instanceColor) {
         this.particleInst.instanceColor.needsUpdate = true;
+        this.particleInst.instanceColor.clearUpdateRanges();
+        this.particleInst.instanceColor.addUpdateRange(0, uploadCount * 3);
       }
     }
 
@@ -1979,7 +2056,8 @@ export class VfxSystem {
       }
     }
 
-    // 3. Telegraphs
+    // 3. Telegraphs (also maintains O(1) activeTelegraphCount for AI evasion)
+    let telAlive = 0;
     for (let i = 0; i < MAX_TELEGRAPHS; i++) {
       const tel = this.telegraphs[i];
       if (!tel.active) continue;
@@ -1989,10 +2067,12 @@ export class VfxSystem {
         tel.active = false;
         tel.mesh.visible = false;
       } else {
+        telAlive++;
         (tel.mesh.material as THREE.MeshBasicMaterial).opacity =
           0.22 + Math.sin(t * Math.PI * 6) * 0.14 + t * 0.28;
       }
     }
+    this.activeTelegraphCount = telAlive;
 
     // 4. GLSL Magic Circles
     for (let i = 0; i < MAX_CIRCLES; i++) {
@@ -2078,6 +2158,7 @@ export class VfxSystem {
     }
 
     // 9. Projectiles + Chasing Homing/Boomerang Flying Weapons + Camera-Facing Glowing Energy Tails
+    let projAlive = 0;
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const pr = this.projectiles[i];
       if (!pr.active) {
@@ -2092,6 +2173,7 @@ export class VfxSystem {
         pr.streak.mesh.visible = false;
         continue;
       }
+      projAlive++;
 
       // Chasing steering for Homing & Boomerang flying weapons
       if (pr.mode === 'homing_weapon' || pr.mode === 'boomerang_weapon') {
@@ -2148,6 +2230,7 @@ export class VfxSystem {
       );
       this.updateStreakGeometry(pr.streak, camPos, ENGINE_TUNING_100.vfxHdr.projectileStreakIntensity * vfxScale);
     }
+    this.activeProjectileCount = projAlive;
 
     // 10. Lightning Lines
     for (let i = this.lightningLines.length - 1; i >= 0; i--) {
@@ -2190,12 +2273,14 @@ export class VfxSystem {
       }
     }
 
-    // 13. Tumbling Stone Debris
+    // 13. Tumbling Stone Debris with High-Water-Mark GPU Upload
     let anyDebris = false;
+    let maxDebrisIdx = -1;
     for (let i = 0; i < MAX_DEBRIS; i++) {
       const d = this.debrisSlots[i];
       if (!d.active) continue;
       anyDebris = true;
+      if (i > maxDebrisIdx) maxDebrisIdx = i;
       d.life -= dt;
       if (d.life <= 0) {
         d.active = false;
@@ -2222,8 +2307,12 @@ export class VfxSystem {
       this.dummy.updateMatrix();
       this.debrisInst.setMatrixAt(i, this.dummy.matrix);
     }
+    const debCount = maxDebrisIdx >= 0 ? maxDebrisIdx + 1 : 0;
+    this.debrisInst.count = debCount;
     if (anyDebris) {
       this.debrisInst.instanceMatrix.needsUpdate = true;
+      this.debrisInst.instanceMatrix.clearUpdateRanges();
+      this.debrisInst.instanceMatrix.addUpdateRange(0, Math.max(1, debCount) * 16);
     }
 
     // 14. Elemental Pillars

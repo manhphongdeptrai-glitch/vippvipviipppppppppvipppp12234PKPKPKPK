@@ -21,17 +21,29 @@ import {
   CommentatorLine,
   CommentatorSettings,
   CommentatorStyle,
+  CommentatorVoiceEngine,
 } from '../engine/CommentatorSystem';
 import { GameEngine } from '../engine/GameEngine';
 import { VerificationSuiteReport } from '../engine/VerificationSuite';
 import {
   AvSyncProbeReport,
   VideoAudioSourceMode,
+  VideoCodecFamily,
+  VideoContainerFormat,
   VideoExportConfig,
+  VideoExportMode,
   VideoExportStatus,
   VideoFpsPreset,
   VideoResolutionPreset,
 } from '../engine/VideoExportEngine';
+import {
+  fetchTtsBackendStatus,
+  getDefaultVoiceForProvider,
+  OfflineTtsConfig,
+  TTS_VOICE_OPTIONS,
+  TtsBackendStatus,
+  TtsProvider,
+} from '../engine/OfflineTtsMixer';
 import { VoiceTelemetry } from '../engine/VoiceSystem';
 import { GraphicsQuality } from '../types/game';
 
@@ -74,6 +86,9 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
   const [commentHistory, setCommentHistory] = useState<CommentatorLine[]>([]);
   const [videoConfig, setVideoConfig] = useState<VideoExportConfig | null>(null);
   const [videoStatus, setVideoStatus] = useState<VideoExportStatus | null>(null);
+  const [ttsConfig, setTtsConfig] = useState<OfflineTtsConfig | null>(null);
+  const [ttsBackendStatus, setTtsBackendStatus] = useState<TtsBackendStatus | null>(null);
+  const [previewingTts, setPreviewingTts] = useState(false);
   const [avProbe, setAvProbe] = useState<AvSyncProbeReport | null>(null);
   const [probingSync, setProbingSync] = useState(false);
 
@@ -84,6 +99,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
 
   useEffect(() => {
     if (!open || !engine) return;
+    void fetchTtsBackendStatus().then(setTtsBackendStatus);
     const syncNow = () => {
       const api = engine.getUpgradeStudioApi();
       setQuality(api.getQuality());
@@ -94,12 +110,13 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
       setCommentSettings(api.getCommentatorSettings());
       setCommentHistory(api.getCommentatorHistory());
       setVideoConfig(api.getVideoConfig());
+      setTtsConfig(api.getTtsConfig());
       setVideoStatus(api.getVideoStatus());
     };
     syncNow();
-    const id = window.setInterval(syncNow, 450);
+    const id = window.setInterval(syncNow, recording ? 180 : 450);
     return () => window.clearInterval(id);
-  }, [open, engine]);
+  }, [open, engine, recording]);
 
   if (!open || !engine) return null;
   const api = engine.getUpgradeStudioApi();
@@ -127,6 +144,26 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
     api.updateVideoConfig(patch);
     setVideoConfig(api.getVideoConfig());
     setVideoStatus(api.getVideoStatus());
+  };
+
+  const updateTts = (patch: Partial<OfflineTtsConfig>) => {
+    api.updateTtsConfig(patch);
+    setTtsConfig(api.getTtsConfig());
+    setVideoStatus(api.getVideoStatus());
+  };
+
+  const handlePreviewTts = async () => {
+    setPreviewingTts(true);
+    try {
+      const res = await api.previewTtsVoice();
+      onToast(
+        `Đã giải mã ${res.segments.length} đoạn thoại (${(res.totalBytes / 1024).toFixed(1)} KB · ${res.totalSpeechSec.toFixed(1)}s) qua ${res.providerSummary}!`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Lỗi tổng hợp giọng đọc TTS.');
+    } finally {
+      setPreviewingTts(false);
+    }
   };
 
   const handleRunAvProbe = async () => {
@@ -443,7 +480,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                   <label className="space-y-1">
                     <span className="text-[11px] text-[#b9aa8a]">Phong cách</span>
                     <select
@@ -451,9 +488,22 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       onChange={(e) => updateComment({ style: e.target.value as CommentatorStyle })}
                       className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1 text-xs"
                     >
+                      <option value="mrbeast">MrBeast Hype (Bùng Nổ VN)</option>
                       <option value="esports">Esports Sôi Động</option>
                       <option value="epic">Sử Thi Cổ Trang</option>
                       <option value="tactical">Phân Tích Chiến Thuật</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#b9aa8a]">Giọng AI (Neural)</span>
+                    <select
+                      value={commentSettings.voiceEngine || 'auto'}
+                      onChange={(e) => updateComment({ voiceEngine: e.target.value as CommentatorVoiceEngine })}
+                      className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1 text-xs"
+                    >
+                      <option value="auto">Tự Động (Gemini 3.8 / Edge VN)</option>
+                      <option value="gemini">Gemini 3.8 Cảm Xúc Cao</option>
+                      <option value="edge">Edge Neural VN (Nhanh)</option>
                     </select>
                   </label>
                   <label className="space-y-1">
@@ -517,16 +567,19 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
               <section className="rounded-lg border border-[#8a7243]/45 bg-[#120e0a] p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-bold text-[#f3d58a]">Xuất Video &amp; Âm Thanh Đồng Bộ Tuyệt Đối (Single MediaStream)</h3>
+                    <h3 className="text-sm font-bold text-[#f3d58a]">
+                      Kết Xuất Video Offline (WebGL + Canvas 2D + WebCodecs)
+                    </h3>
                     <p className="text-xs text-[#b9aa8a]">
-                      Gộp trực tiếp VideoTrack từ WebGL Canvas và AudioTrack từ AudioMixer Master Limiter (SFX + Nhạc + Giọng Tướng/Boss + BLV AI)
+                      Kết xuất từng khung hình ở đúng độ phân giải mục tiêu (HD → 8K), vẽ trực tiếp HUD trên Canvas 2D,
+                      mã hóa phần cứng H.264/HEVC/AV1/VP9 đến 250 FPS và đóng gói .MP4 / .WEBM (tự dự phòng MediaRecorder nếu cần).
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
                       onClick={handleRunAvProbe}
-                      disabled={probingSync}
-                      className="px-3 py-1.5 rounded-md border border-sky-400/60 bg-[#102236] hover:bg-[#17314e] text-xs font-semibold text-sky-200 whitespace-nowrap shrink-0"
+                      disabled={probingSync || recording}
+                      className="px-3 py-1.5 rounded-md border border-sky-400/60 bg-[#102236] hover:bg-[#17314e] disabled:opacity-50 text-xs font-semibold text-sky-200 whitespace-nowrap shrink-0"
                     >
                       {probingSync ? 'Đang kiểm tra...' : 'Kiểm Tra Đồng Bộ A/V'}
                     </button>
@@ -539,25 +592,45 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       }`}
                     >
                       {recording ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      {recording ? 'Dừng & Tải Video' : 'Bắt Đầu Quay Đồng Bộ'}
+                      {recording
+                        ? videoConfig.exportMode === 'offline_webcodecs' && videoStatus?.webCodecsSupported
+                          ? 'Hủy Kết Xuất'
+                          : 'Dừng & Tải Video'
+                        : 'Bắt Đầu Xuất Video'}
                     </button>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-[#b9aa8a]">Độ phân giải xuất</span>
+                    <span className="text-[11px] text-[#b9aa8a]">Cơ chế kết xuất</span>
+                    <select
+                      value={videoConfig.exportMode}
+                      disabled={recording}
+                      onChange={(e) => updateVideo({ exportMode: e.target.value as VideoExportMode })}
+                      className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
+                    >
+                      <option value="offline_webcodecs">Offline WebCodecs + Muxer</option>
+                      <option value="mediarecorder_fallback">MediaRecorder Trực Tiếp</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#b9aa8a]">Độ phân giải mục tiêu</span>
                     <select
                       value={videoConfig.resolution}
                       disabled={recording}
                       onChange={(e) => updateVideo({ resolution: e.target.value as VideoResolutionPreset })}
                       className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
                     >
-                      <option value="1080p">1080p Full HD</option>
-                      <option value="1440p">1440p 2K QHD</option>
+                      <option value="720p">720p HD (1280×720)</option>
+                      <option value="1080p">1080p Full HD (1920×1080)</option>
+                      <option value="1440p">1440p 2K QHD (2560×1440)</option>
                       <option value="4k">4K UHD (3840×2160)</option>
+                      <option value="8k">8K UHD (7680×4320)</option>
                     </select>
                   </label>
+
                   <label className="space-y-1">
                     <span className="text-[11px] text-[#b9aa8a]">Tốc độ khung hình</span>
                     <select
@@ -569,8 +642,57 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       <option value={30}>30 FPS</option>
                       <option value={60}>60 FPS</option>
                       <option value={120}>120 FPS</option>
+                      <option value={144}>144 FPS</option>
+                      <option value={240}>240 FPS (Siêu mượt)</option>
+                      <option value={250}>250 FPS (Tối đa)</option>
                     </select>
                   </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#b9aa8a]">Codec Phần Cứng</span>
+                    <select
+                      value={videoConfig.codec}
+                      disabled={recording}
+                      onChange={(e) => updateVideo({ codec: e.target.value as VideoCodecFamily })}
+                      className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
+                    >
+                      <option value="auto">Tự động chọn tốt nhất</option>
+                      <option value="avc">H.264 / AVC</option>
+                      <option value="hevc">HEVC / H.265</option>
+                      <option value="av1">AV1</option>
+                      <option value="vp9">VP9</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#b9aa8a]">Định dạng đóng gói</span>
+                    <select
+                      value={videoConfig.container}
+                      disabled={recording}
+                      onChange={(e) => updateVideo({ container: e.target.value as VideoContainerFormat })}
+                      className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
+                    >
+                      <option value="mp4">.MP4 (mp4-muxer)</option>
+                      <option value="webm">.WEBM (webm-muxer)</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#b9aa8a]">Thời lượng clip Offline</span>
+                    <select
+                      value={videoConfig.clipDurationSec}
+                      disabled={recording || videoConfig.exportMode !== 'offline_webcodecs'}
+                      onChange={(e) => updateVideo({ clipDurationSec: Number(e.target.value) })}
+                      className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs disabled:opacity-50"
+                    >
+                      <option value={5}>5 giây (Nhanh)</option>
+                      <option value={10}>10 giây (Chuẩn)</option>
+                      <option value={15}>15 giây</option>
+                      <option value={30}>30 giây</option>
+                      <option value={60}>60 giây</option>
+                    </select>
+                  </label>
+
                   <label className="space-y-1">
                     <span className="text-[11px] text-[#b9aa8a]">Bitrate Video</span>
                     <select
@@ -580,11 +702,14 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
                     >
                       <option value={8}>8 Mbps (Nhẹ)</option>
-                      <option value={12}>12 Mbps (Chuẩn)</option>
-                      <option value={20}>20 Mbps (Cao)</option>
-                      <option value={30}>30 Mbps (Siêu nét)</option>
+                      <option value={16}>16 Mbps (Chuẩn HD)</option>
+                      <option value={24}>24 Mbps (Cao 2K/4K)</option>
+                      <option value={45}>45 Mbps (Siêu nét 4K)</option>
+                      <option value={80}>80 Mbps (240–250 FPS)</option>
+                      <option value={120}>120 Mbps (Master 8K)</option>
                     </select>
                   </label>
+
                   <label className="space-y-1">
                     <span className="text-[11px] text-[#b9aa8a]">Nguồn Âm Thanh</span>
                     <select
@@ -601,17 +726,62 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                   </label>
                 </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs text-[#efe6cf] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={recording}
+                      checked={videoConfig.includeHud}
+                      onChange={(e) => updateVideo({ includeHud: e.target.checked })}
+                      className="accent-amber-400"
+                    />
+                    Vẽ trực tiếp lớp HUD lên Canvas 2D (Tên tướng, Cấp bậc, HP/MP, Boss &amp; Bản đồ Radar)
+                  </label>
+                  {videoStatus && (
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded border ${
+                        videoStatus.webCodecsSupported
+                          ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-950/50 text-amber-300'
+                      }`}
+                    >
+                      {videoStatus.webCodecsSupported
+                        ? 'WebCodecs Phần Cứng: Sẵn Sàng'
+                        : 'Trình duyệt thiếu WebCodecs → Tự dự phòng MediaRecorder'}
+                    </span>
+                  )}
+                </div>
+
+                {videoStatus && videoStatus.isRecording && videoStatus.modeUsed === 'offline_webcodecs' && (
+                  <div className="rounded border border-amber-500/40 bg-[#1a130b] p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono-tabular">
+                      <span className="text-amber-300 font-semibold truncate">{videoStatus.phaseLabel}</span>
+                      <span className="text-[#efe6cf] shrink-0">
+                        {videoStatus.framesEncoded}/{videoStatus.totalFrames} frames ({videoStatus.progressPct}%)
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-[#2b2116] overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-amber-500 via-yellow-400 to-emerald-400 transition-all duration-150"
+                        style={{ width: `${Math.max(2, videoStatus.progressPct)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {videoStatus && (
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 border-t border-[#8a7243]/35 pt-3 text-xs font-mono-tabular">
                     <div>
                       <div className="text-[10px] text-[#b9aa8a]">Trạng thái</div>
                       <div className={videoStatus.isRecording ? 'text-rose-400 font-bold' : 'text-[#efe6cf]'}>
-                        {videoStatus.isRecording ? `ĐANG QUAY (${videoStatus.durationSec}s)` : 'Sẵn sàng'}
+                        {videoStatus.isRecording ? `${videoStatus.phaseLabel}` : 'Sẵn sàng'}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-[#b9aa8a]">Độ lệch A/V Drift</div>
-                      <div className="text-emerald-300">{videoStatus.avDriftMs} ms</div>
+                      <div className="text-[10px] text-[#b9aa8a]">Độ lệch A/V / FPS</div>
+                      <div className="text-emerald-300">
+                        {videoStatus.avDriftMs} ms · {videoStatus.targetFps}fps
+                      </div>
                     </div>
                     <div>
                       <div className="text-[10px] text-[#b9aa8a]">Tracks Gộp</div>
@@ -622,7 +792,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       <div>{videoStatus.estimatedSizeMb} MB</div>
                     </div>
                     <div className="truncate">
-                      <div className="text-[10px] text-[#b9aa8a]">Codec</div>
+                      <div className="text-[10px] text-[#b9aa8a]">Codec / Đóng gói</div>
                       <div className="truncate">{videoStatus.codec}</div>
                     </div>
                   </div>
@@ -644,6 +814,166 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                   </div>
                 )}
               </section>
+
+              {ttsConfig && (
+                <section className="rounded-lg border border-[#8a7243]/45 bg-[#120e0a] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#f3d58a]">
+                        Lồng Tiếng TTS Ngoại Tuyến &amp; Tự Hạ Nhạc (Direct Byte Audio + OfflineAudioContext)
+                      </h3>
+                      <p className="text-xs text-[#b9aa8a]">
+                        Máy chủ tổng hợp trực tiếp MP3/WAV (Edge Neural Hoài My / Nam Minh, Gemini TTS hoặc OmniVoice), trình duyệt giải mã &amp; trộn tự động hạ nhỏ nhạc trong RAM rồi nén AAC vào MP4.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-[#efe6cf] cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        disabled={recording}
+                        checked={ttsConfig.enabled}
+                        onChange={(e) => updateTts({ enabled: e.target.checked })}
+                        className="accent-emerald-400"
+                      />
+                      Bật Lồng Tiếng Khi Xuất MP4
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-[#b9aa8a]">Bộ Tổng Hợp TTS</span>
+                      <select
+                        value={ttsConfig.provider}
+                        disabled={recording}
+                        onChange={(e) => {
+                          const nextProvider = e.target.value as TtsProvider;
+                          updateTts({
+                            provider: nextProvider,
+                            voice: getDefaultVoiceForProvider(nextProvider),
+                          });
+                        }}
+                        className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
+                      >
+                        <option value="edge">Microsoft Edge Neural (Mặc định)</option>
+                        <option value="gemini">
+                          Gemini 3.8 TTS {ttsBackendStatus?.geminiReady ? '✓' : '(Cần GEMINI_API_KEY)'}
+                        </option>
+                        <option value="omnivoice">
+                          OmniVoice {ttsBackendStatus?.omniVoiceReady ? '✓' : '(Cần Endpoint / Key)'}
+                        </option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="text-[11px] text-[#b9aa8a]">Giọng Đọc AI</span>
+                      <select
+                        value={ttsConfig.voice}
+                        disabled={recording}
+                        onChange={(e) => updateTts({ voice: e.target.value })}
+                        className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
+                      >
+                        {TTS_VOICE_OPTIONS.filter((v) =>
+                          ttsConfig.provider === 'edge' ? v.provider === 'edge' : v.provider === 'gemini',
+                        ).map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-[#b9aa8a]">
+                        <span>Tốc độ đọc</span>
+                        <span className="font-mono-tabular">{ttsConfig.rate.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        disabled={recording}
+                        min={75}
+                        max={135}
+                        value={Math.round(ttsConfig.rate * 100)}
+                        onChange={(e) => updateTts({ rate: Number(e.target.value) / 100 })}
+                        className="w-full accent-amber-400"
+                      />
+                    </label>
+                  </div>
+
+                  {ttsConfig.provider !== 'edge' && (
+                    <label className="block text-xs space-y-1">
+                      <span className="text-[11px] text-[#b9aa8a]">Phong cách giọng đọc (Gemini / OmniVoice Style)</span>
+                      <input
+                        type="text"
+                        disabled={recording}
+                        value={ttsConfig.stylePrompt}
+                        onChange={(e) => updateTts({ stylePrompt: e.target.value })}
+                        className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2.5 py-1.5 text-xs text-[#efe6cf]"
+                        placeholder="Ví dụ: Bình luận viên đại chiến hào hùng, rõ nét..."
+                      />
+                    </label>
+                  )}
+
+                  <label className="block text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#b9aa8a]">
+                      <span>Kịch bản lời thoại (hỗ trợ mốc thời gian dạng `00:04 | Lời thoại...` hoặc viết nhiều dòng)</span>
+                      <button
+                        type="button"
+                        disabled={recording}
+                        onClick={() => updateTts({ scriptText: api.generateTtsBattleScript() })}
+                        className="px-2 py-0.5 rounded bg-[#272017] hover:bg-[#382d1f] border border-[#8a7243]/60 text-[#f3d58a] font-semibold"
+                      >
+                        Tạo Kịch Bản Từ Trận Đấu
+                      </button>
+                    </div>
+                    <textarea
+                      rows={3}
+                      disabled={recording}
+                      value={ttsConfig.scriptText}
+                      onChange={(e) => updateTts({ scriptText: e.target.value })}
+                      className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2.5 py-2 text-xs text-[#efe6cf] font-sans leading-relaxed"
+                      placeholder="00:00 | Đại quân Omega Realm chính thức xung trận!"
+                    />
+                  </label>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-2 text-[#b9aa8a]">
+                        <span>Tự hạ nhỏ nhạc khi nói:</span>
+                        <input
+                          type="range"
+                          disabled={recording}
+                          min={30}
+                          max={90}
+                          value={Math.round(ttsConfig.duckingStrength * 100)}
+                          onChange={(e) => updateTts({ duckingStrength: Number(e.target.value) / 100 })}
+                          className="w-24 accent-emerald-400"
+                        />
+                        <span className="font-mono-tabular text-[#efe6cf]">{Math.round(ttsConfig.duckingStrength * 100)}%</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1.5 text-[#efe6cf] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={recording}
+                          checked={ttsConfig.autoFitDuration}
+                          onChange={(e) => updateTts({ autoFitDuration: e.target.checked })}
+                          className="accent-amber-400"
+                        />
+                        Căn vừa thời lượng video
+                      </label>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={previewingTts || recording || ttsConfig.scriptText.trim().length === 0}
+                      onClick={handlePreviewTts}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 bg-emerald-950/60 hover:bg-emerald-900/70 disabled:opacity-50 text-xs font-semibold text-emerald-200"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      {previewingTts ? 'Đang giải mã TTS...' : 'Nghe Thử Giọng Đọc (Byte MP3/WAV)'}
+                    </button>
+                  </div>
+                </section>
+              )}
             </div>
           )}
 

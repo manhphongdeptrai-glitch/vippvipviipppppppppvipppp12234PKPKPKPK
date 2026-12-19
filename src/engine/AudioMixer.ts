@@ -1,3 +1,4 @@
+import { AudioAssetBank } from './AudioAssetBank';
 import {
   AudioBusName,
   AudioLodLevel,
@@ -51,11 +52,14 @@ export class AudioMixer {
   public muted = false;
   public settings: AudioSettings;
 
+  public readonly assetBank = new AudioAssetBank();
   private masterBus: GainNode | null = null;
+  private lowEndGuard: BiquadFilterNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private mediaDest: MediaStreamAudioDestinationNode | null = null;
   private buses: Partial<Record<AudioBusName, GainNode>> = {};
   private musicDuckGain: GainNode | null = null;
+  private bassDuckGain: GainNode | null = null;
   private envDuckGain: GainNode | null = null;
 
   // Environmental Reverb Send
@@ -182,7 +186,18 @@ export class AudioMixer {
     this.limiter = limiter;
 
     const masterBus = ctx.createGain();
-    masterBus.connect(limiter);
+    // Low-end sub-rumble protection (26 Hz HPF) keeps mixes tight on laptops & headphones
+    if (typeof ctx.createBiquadFilter === 'function') {
+      const hpf = ctx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.setValueAtTime(26, now);
+      hpf.Q.setValueAtTime(0.7, now);
+      masterBus.connect(hpf);
+      hpf.connect(limiter);
+      this.lowEndGuard = hpf;
+    } else {
+      masterBus.connect(limiter);
+    }
     this.masterBus = masterBus;
     this.buses.master = masterBus;
 
@@ -191,6 +206,11 @@ export class AudioMixer {
     musicDuck.connect(masterBus);
     this.musicDuckGain = musicDuck;
 
+    const bassDuck = ctx.createGain();
+    bassDuck.gain.setValueAtTime(1, now);
+    bassDuck.connect(masterBus);
+    this.bassDuckGain = bassDuck;
+
     const envDuck = ctx.createGain();
     envDuck.gain.setValueAtTime(1, now);
     envDuck.connect(masterBus);
@@ -198,12 +218,22 @@ export class AudioMixer {
 
     const busNames: AudioBusName[] = [
       'music',
+      'bass',
+      'kick',
       'dialogue',
+      'player_voice',
+      'ally_voice',
+      'enemy_voice',
+      'boss_voice',
+      'crowd_voice',
       'character',
+      'boss',
+      'movement',
       'weapons',
       'combat',
       'skills',
       'environment',
+      'weather',
       'ui',
       'cinematic',
     ];
@@ -211,7 +241,9 @@ export class AudioMixer {
       const node = ctx.createGain();
       if (name === 'music') {
         node.connect(musicDuck);
-      } else if (name === 'environment') {
+      } else if (name === 'bass') {
+        node.connect(bassDuck);
+      } else if (name === 'environment' || name === 'weather') {
         node.connect(envDuck);
       } else {
         node.connect(masterBus);
@@ -219,10 +251,11 @@ export class AudioMixer {
       this.buses[name] = node;
     }
 
-    // Build Procedural Noise Banks & Reverb Send
+    // Build Procedural Noise Banks, Reverb Send & warm core OGG samples
     this.initNoiseBuffers(ctx);
     this.initReverbSend(ctx, masterBus);
     this.applyBusGains();
+    this.assetBank.warmCoreSamples(ctx);
   }
 
   private initNoiseBuffers(ctx: AudioContext) {
@@ -376,9 +409,19 @@ export class AudioMixer {
     };
 
     setBus('music', s.dynamicMusic ? s.musicVolume * 0.72 : 0);
+    setBus('bass', s.dynamicMusic ? (s.bassVolume ?? 0.78) * Math.max(0.25, s.musicVolume) : 0);
+    setBus('kick', s.dynamicMusic ? (s.kickVolume ?? 0.82) * Math.max(0.3, s.musicVolume) : 0);
     setBus('dialogue', s.dialogueVolume);
+    setBus('player_voice', (s.playerVoiceVolume ?? 0.92) * Math.max(0.25, s.dialogueVolume));
+    setBus('ally_voice', (s.allyVoiceVolume ?? 0.82) * Math.max(0.25, s.dialogueVolume));
+    setBus('enemy_voice', (s.enemyVoiceVolume ?? 0.78) * Math.max(0.25, s.dialogueVolume));
+    setBus('boss_voice', (s.bossVoiceVolume ?? 0.95) * Math.max(0.35, s.bossVolume ?? 0.92));
+    setBus('crowd_voice', (s.crowdVoiceVolume ?? 0.64) * Math.max(0.2, s.combatVolume));
     setBus('environment', s.environmentVolume * 0.78);
+    setBus('weather', (s.weatherVolume ?? 0.72) * s.environmentVolume);
     setBus('character', s.sfxVolume * 0.9);
+    setBus('movement', s.sfxVolume * 0.88);
+    setBus('boss', (s.bossVolume ?? 0.92) * Math.max(0.4, s.combatVolume));
     setBus('weapons', s.sfxVolume * 0.55 + s.combatVolume * 0.45);
     setBus('combat', s.combatVolume);
     setBus('skills', s.sfxVolume * 0.45 + s.combatVolume * 0.55);
@@ -417,6 +460,21 @@ export class AudioMixer {
   public triggerDucking(level = 0.42, holdSec = 0.9) {
     this.duckTarget = Math.min(this.duckTarget, level);
     this.duckHoldTimer = Math.max(this.duckHoldTimer, holdSec);
+  }
+
+  /** Fast sidechain pump triggered by Kick hits so Bass & Music breathe cleanly without mud. */
+  public triggerKickSidechain(depth = 0.38, releaseSec = 0.14) {
+    if (!this.ctx || !this.bassDuckGain) return;
+    const now = this.ctx.currentTime;
+    const dip = Math.max(0.22, Math.min(0.95, 1 - depth));
+    this.bassDuckGain.gain.cancelScheduledValues(now);
+    this.bassDuckGain.gain.setValueAtTime(dip, now);
+    this.bassDuckGain.gain.exponentialRampToValueAtTime(1.0, now + Math.max(0.05, releaseSec));
+    if (this.musicDuckGain) {
+      this.musicDuckGain.gain.cancelScheduledValues(now);
+      this.musicDuckGain.gain.setValueAtTime(Math.min(this.duckCurrent, 0.72 + 0.28 * dip), now);
+      this.musicDuckGain.gain.setTargetAtTime(this.duckCurrent, now + 0.02, releaseSec * 0.45);
+    }
   }
 
   public setWorldGeometry(obstacles: SolidObstacle[], terrainHeightFn: (x: number, z: number) => number) {
@@ -768,9 +826,12 @@ export class AudioMixer {
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.assetBank.dispose();
     this.masterBus = null;
+    this.lowEndGuard = null;
     this.limiter = null;
     this.mediaDest = null;
+    this.bassDuckGain = null;
     this.buses = {};
   }
 }

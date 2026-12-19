@@ -37,7 +37,7 @@ export interface BattlefieldMapConfig {
 // Zone 1: Citadel Plaza (0, 120), Zone 2: Central Crystal Bridge (0, -260),
 // Zone 3: East Sword Sanctuary (680, -140), Zone 4: West Siege Fortress (-680, -160),
 // Zone 5: Obsidian Boss Coliseum (0, -680)
-const WARZONE_CENTERS: Array<[number, number]> = [
+export const WARZONE_CENTERS: Array<[number, number]> = [
   [0, 118],
   [0, -260],
   [680, -140],
@@ -47,17 +47,26 @@ const WARZONE_CENTERS: Array<[number, number]> = [
 
 const CONTINENTAL_PAIR_SPAWNS: Array<{ a: [number, number]; b: [number, number] }> = (() => {
   const pairs: Array<{ a: [number, number]; b: [number, number] }> = [];
-  // 10 pairs per warzone = 50 pairs = 100 active heroes simultaneously
-  for (let row = 0; row < 10; row++) {
-    for (let zIdx = 0; zIdx < WARZONE_CENTERS.length; zIdx++) {
-      const [cx, cz] = WARZONE_CENTERS[zIdx];
-      const rank = Math.floor(row / 2); // 0..4
-      const flank = row % 2 === 0 ? -1 : 1;
-      const offsetZ = (rank - 2) * 18 + flank * 4;
-      const gapX = 20 + (rank % 3) * 7;
+  // 15 pairs (15 Team A + 15 Team B = 30 active heroes) distributed evenly across all 5 continental warzones
+  // Zone counts sum to 15: 3 opposing pairs (6 heroes) per warzone across the continent
+  const zoneCounts = [3, 3, 3, 3, 3];
+  for (let zIdx = 0; zIdx < WARZONE_CENTERS.length; zIdx++) {
+    const [cx, cz] = WARZONE_CENTERS[zIdx];
+    const count = zoneCounts[zIdx];
+    for (let k = 0; k < count; k++) {
+      // Pair 0 stays centered at Citadel Plaza so player opens cleanly in the front line
+      if (zIdx === 0 && k === 0) {
+        pairs.push({ a: [-22, 118], b: [22, 118] });
+        continue;
+      }
+      const ang = (k / Math.max(1, count)) * Math.PI * 2 + zIdx * 0.55;
+      const spreadR = 24 + (k % 3) * 12;
+      const gapHalf = 16 + (k % 3) * 4;
+      const px = cx + Math.cos(ang) * spreadR;
+      const pz = cz + Math.sin(ang) * spreadR;
       pairs.push({
-        a: [cx - gapX, cz + offsetZ],
-        b: [cx + gapX, cz + offsetZ],
+        a: [px - gapHalf, pz + (k % 2 === 0 ? -7 : 7)],
+        b: [px + gapHalf, pz + (k % 2 === 0 ? 7 : -7)],
       });
     }
   }

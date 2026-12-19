@@ -24,9 +24,9 @@ export interface UpgradeSpec100 {
  * Every field directly governs live simulation physics, visuals, or AI behavior.
  */
 export const BOSS_PHYSICS_ENABLED = true;
-export const HERO_KNOCKBACK_ENABLED = true;
-export const HERO_RAGDOLL_ENABLED = true;
-export const HERO_EXTERNAL_FORCE_ENABLED = true;
+export const HERO_KNOCKBACK_ENABLED = false;
+export const HERO_RAGDOLL_ENABLED = false;
+export const HERO_EXTERNAL_FORCE_ENABLED = false;
 
 let _runtimeVfxIntensity = 0.78;
 
@@ -40,13 +40,13 @@ export function setVfxIntensity(value: number): number {
 }
 
 export const ENGINE_TUNING_100 = {
-  // 1. Calibrated Impact Physics (Both Bosses & Heroes respond cleanly to heavy blows & mid-air collisions)
+  // 1. Boss-Only Impact Physics & Hero Poise (smooth uninterrupted combos from gitgameproo-888-pk)
   bossPhysicsEnabled: BOSS_PHYSICS_ENABLED,
   heroKnockbackEnabled: HERO_KNOCKBACK_ENABLED,
   heroRagdollEnabled: HERO_RAGDOLL_ENABLED,
   heroExternalForceEnabled: HERO_EXTERNAL_FORCE_ENABLED,
-  heroesImmuneToHitPhysics: false,
-  heroExternalKnockScale: 0.78,
+  heroesImmuneToHitPhysics: !HERO_KNOCKBACK_ENABLED && !HERO_RAGDOLL_ENABLED && !HERO_EXTERNAL_FORCE_ENABLED,
+  heroExternalKnockScale: 0,
   bossKnockbackMultiplier: 2.05,
   bossCritLaunchVy: 9.4,
   bossHeavyLaunchVy: 5.8,
@@ -100,36 +100,36 @@ export const ENGINE_TUNING_100 = {
     portalRingOpacity: 0.54,
   },
 
-  // 3. High-Speed Horizontal World Traversal & Steady-Altitude Flight
-  speedScaleGround: 1.65,
-  speedScaleSprint: 1.92,
-  speedScaleSuper: 2.22,
-  speedScaleFlight: 2.15,
-  flightClimbBoost: 1.45,
-  spiralAscentSpinSpeed: 6.4,
+  // 3. High-Speed Locomotion & Spinning Ascents (from gitgameproo-888-pk)
+  speedScaleGround: 1.28,
+  speedScaleSprint: 1.32,
+  speedScaleSuper: 1.42,
+  speedScaleFlight: 1.42,
+  flightClimbBoost: 1.38,
+  spiralAscentSpinSpeed: 8.8,
   doubleJumpSpinRadians: Math.PI * 2,
   tripleJumpSpinRadians: Math.PI * 4,
 
-  // 4. Autonomous Long-Range Map-Wide Roaming, Breakaway & Pursuit AI
-  breakawayMinIntervalSec: 3.8,
-  breakawayMaxIntervalSec: 6.8,
-  breakawayDurationMinSec: 2.4,
-  breakawayDurationMaxSec: 4.1,
-  breakawayTargetMinDist: 70,
-  breakawayTargetMaxDist: 175,
-  pursuitEngageMinDist: 12,
-  pursuitWorldTravelDist: 34,
-  pursuitTeleportDist: 22,
+  // 4. Autonomous Long-Range Breakaway & Pursuit AI (from gitgameproo-888-pk)
+  breakawayMinIntervalSec: 4.8,
+  breakawayMaxIntervalSec: 8.2,
+  breakawayDurationMinSec: 2.1,
+  breakawayDurationMaxSec: 3.4,
+  breakawayTargetMinDist: 58,
+  breakawayTargetMaxDist: 138,
+  pursuitEngageMinDist: 18,
+  pursuitWorldTravelDist: 44,
+  pursuitTeleportDist: 36,
 
-  // 5. Colossal Boss High-Speed Roaming, Flee & Counter-Attack Tuning
-  bossBaseMinSpeed: 38.0,
-  bossPhase2MinSpeed: 46.0,
-  bossPhase3MinSpeed: 54.0,
-  bossFleeSpeedMult: 1.48,
-  bossFleeMinDist: 165,
-  bossFleeMaxDist: 360,
+  // 5. Colossal Boss Roaming, Flee & Counter-Attack Tuning
+  bossBaseMinSpeed: 14.0,
+  bossPhase2MinSpeed: 16.5,
+  bossPhase3MinSpeed: 19.0,
+  bossFleeSpeedMult: 1.18,
+  bossFleeMinDist: 95,
+  bossFleeMaxDist: 190,
   bossWorldAggroRange: 3200,
-  ancientBossBaseSpeed: 42.0,
+  ancientBossBaseSpeed: 15.0,
 
   // 6. World-Anchored Camera & Clean HP-Only HUD
   cameraMaxFovBoost: 6.5,

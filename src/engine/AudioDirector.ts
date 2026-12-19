@@ -1,10 +1,12 @@
 import { BiomeId, WeatherMode } from '../types/game';
 import { AdaptiveMusicEngine } from './AdaptiveMusicEngine';
 import { AudioMixer } from './AudioMixer';
+import { AudioBankIndex } from './AudioAssetBank';
 import {
   AUDIO_STATE_LABELS_VI,
   AudioDirectorState,
   AudioDirectorTelemetry,
+  AudioEventId,
   AudioSettings,
   BossAudioStage,
   MovementAudioAction,
@@ -113,6 +115,7 @@ export class AudioDirector {
   private bossPhaseTransitionTimer = 0;
   private cinematicTimer = 0;
   private footstepAccum = 0;
+  private musicEnvAccum = 0;
   private prevBossPhase: 1 | 2 | 3 = 1;
   private prevVictoryBanner = false;
   private prevPlayerDead = false;
@@ -300,18 +303,23 @@ export class AudioDirector {
       this.footstepAccum = Math.min(this.footstepAccum, 0.08);
     }
 
-    // 6. Step Adaptive Music & Environmental Audio
-    this.music.update(dt);
-    this.environment.update(dt, snap.elapsed, {
-      biome: snap.biome,
-      mapId: snap.mapId,
-      weather: snap.weather,
-      reverbEnv: this.reverbEnv,
-      playerSpeed: snap.playerSpeed,
-      altitudeMeters: snap.altitudeMeters,
-      nearWater: snap.nearWater || snap.isWaterRunning,
-      listenerPos: snap.listenerPos,
-    });
+    // 6. Step Adaptive Music & Environmental Audio at 20 Hz (saves main-thread budget at 100+ FPS)
+    this.musicEnvAccum += dt;
+    if (this.musicEnvAccum >= 0.05) {
+      const envDt = this.musicEnvAccum;
+      this.musicEnvAccum = 0;
+      this.music.update(envDt);
+      this.environment.update(envDt, snap.elapsed, {
+        biome: snap.biome,
+        mapId: snap.mapId,
+        weather: snap.weather,
+        reverbEnv: this.reverbEnv,
+        playerSpeed: snap.playerSpeed,
+        altitudeMeters: snap.altitudeMeters,
+        nearWater: snap.nearWater || snap.isWaterRunning,
+        listenerPos: snap.listenerPos,
+      });
+    }
   }
 
   private resolveReverbEnvironment(biome: BiomeId, mapId: BattlefieldMapId): ReverbEnvironment {
@@ -399,33 +407,87 @@ export class AudioDirector {
     const pitch = pitchJitter * dopplerScale;
     const baseHz = spec.pitchBase * pitch;
 
-    // 0. Specialized High-Realism Impact, Collision & Rush Events
+    // 0. Specialized High-Realism Impact, Collision & Rush Events (Sample-layered AAA weight)
     if (event === 'punch_flesh' || event === 'kick_flesh') {
       const isKick = event === 'kick_flesh';
-      const vol = (isKick ? 0.24 : 0.19) * forceScale;
-      this.spawnToneSweep(ctx, input, now, isKick ? 132 : 168, isKick ? 34 : 46, isKick ? 0.19 : 0.14, 'triangle', vol);
-      this.spawnFilteredNoise(ctx, input, now, 0.11, 'lowpass', isKick ? 920 : 1250, 160, 0.14 * forceScale);
+      // Layer 1: Real CC0 punch/heavy impact recording
+      this.mixer.assetBank.playCategorySample(ctx, input, 'COMBAT', undefined, {
+        gain: (isKick ? 0.85 : 0.72) * forceScale,
+        pitchMin: isKick ? 0.78 : 0.88,
+        pitchMax: isKick ? 1.02 : 1.14,
+        groupKey: isKick ? 'hit_kick_smp' : 'hit_punch_smp',
+        maxGroupPolyphony: 6,
+      });
+      // Layer 2: Chest-thump sub-kick layer (not hollow stick!)
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isKick ? 'hard_techno' : 'punchy_club', {
+        gain: (isKick ? 0.56 : 0.42) * forceScale,
+        pitchMin: 0.76,
+        pitchMax: 0.94,
+        filterCutoffHz: 520,
+        groupKey: 'hit_sub_kick',
+        maxGroupPolyphony: 4,
+      });
+      // Layer 3: Visceral sub sweep + crisp crack transient
+      this.spawnToneSweep(ctx, input, now, isKick ? 115 : 138, isKick ? 30 : 38, isKick ? 0.24 : 0.18, 'sine', (isKick ? 0.34 : 0.26) * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.08, 'highpass', 1800, 750, 0.14 * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, isKick ? 0.18 : 0.13, 'bandpass', isKick ? 620 : 880, 140, 0.22 * forceScale);
       return;
     }
     if (event === 'sword_slash_hit') {
-      this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 2400 * pitch, 680, 0.17 * forceScale);
-      this.spawnToneSweep(ctx, input, now, 220 * pitch, 48, 0.16, 'sawtooth', 0.16 * forceScale);
-      this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch, 0.24, 0.11 * forceScale);
+      // Real CC0 sword/blade slice + metal impact + sharp steel shimmer
+      this.mixer.assetBank.playCategorySample(ctx, input, 'WEAPONS', undefined, {
+        gain: 0.76 * forceScale,
+        pitchMin: 0.88,
+        pitchMax: 1.14,
+        groupKey: 'hit_sword_smp',
+        maxGroupPolyphony: 6,
+      });
+      this.mixer.assetBank.playCategorySample(ctx, input, 'IMPACTS', undefined, {
+        gain: 0.52 * forceScale,
+        pitchMin: 0.9,
+        pitchMax: 1.18,
+        groupKey: 'hit_blade_imp',
+        maxGroupPolyphony: 5,
+      });
+      this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 2800 * pitch, 520, 0.22 * forceScale);
+      this.spawnToneSweep(ctx, input, now, 155 * pitch, 38, 0.2, 'sawtooth', 0.22 * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch * 1.15, 0.3, 0.15 * forceScale);
       return;
     }
     if (event === 'midair_collision') {
-      // Heavy 3D sky collision boom + metallic ring + shockwave burst
+      // Heavy 3D sky collision boom + real explosion sample + metallic shockwave ring
       this.mixer.triggerDucking(0.32, 0.55);
-      this.spawnToneSweep(ctx, input, now, 185, 32, 0.44, 'sawtooth', 0.28 * forceScale);
-      this.spawnToneSweep(ctx, input, now, 92, 24, 0.52, 'sine', 0.26 * forceScale);
-      this.spawnFilteredNoise(ctx, input, now, 0.36, 'bandpass', 1900, 260, 0.24 * forceScale);
-      this.spawnMetallicShimmer(ctx, input, now, 2420 * pitch, 0.38, 0.18 * forceScale);
+      this.mixer.assetBank.playCategorySample(ctx, input, 'EXPLOSIONS', undefined, {
+        gain: 0.8 * forceScale,
+        pitchMin: 0.8,
+        pitchMax: 1.05,
+        groupKey: 'midair_exp_smp',
+        maxGroupPolyphony: 3,
+      });
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', 'massive_boss', {
+        gain: 0.68 * forceScale,
+        pitchMin: 0.82,
+        pitchMax: 0.98,
+        groupKey: 'midair_kick_smp',
+        maxGroupPolyphony: 3,
+      });
+      this.spawnToneSweep(ctx, input, now, 165, 28, 0.48, 'sawtooth', 0.32 * forceScale);
+      this.spawnToneSweep(ctx, input, now, 88, 22, 0.56, 'sine', 0.32 * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.42, 'bandpass', 2100, 220, 0.28 * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now, 2420 * pitch, 0.44, 0.2 * forceScale);
       return;
     }
     if (event === 'ground_fall' || event === 'shockwave') {
       const isWave = event === 'shockwave';
-      this.spawnToneSweep(ctx, input, now, isWave ? 130 : 96, 26, isWave ? 0.42 : 0.28, 'sine', (isWave ? 0.25 : 0.2) * forceScale);
-      this.spawnFilteredNoise(ctx, input, now, isWave ? 0.34 : 0.22, 'lowpass', 780, 95, 0.2 * forceScale);
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isWave ? 'cinematic_impact' : 'epic_war', {
+        gain: (isWave ? 0.64 : 0.52) * forceScale,
+        pitchMin: 0.78,
+        pitchMax: 0.98,
+        groupKey: 'ground_slam_smp',
+        maxGroupPolyphony: 3,
+      });
+      this.spawnToneSweep(ctx, input, now, isWave ? 125 : 92, 24, isWave ? 0.44 : 0.32, 'sine', (isWave ? 0.3 : 0.24) * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, isWave ? 0.36 : 0.24, 'lowpass', 880, 90, 0.24 * forceScale);
       return;
     }
     if (event === 'highspeed_rush') {
@@ -434,10 +496,17 @@ export class AudioDirector {
       return;
     }
     if (event === 'boss_ultimate') {
-      this.mixer.triggerDucking(0.45, 0.85);
-      this.spawnToneSweep(ctx, input, now, 160, 24, 0.72, 'sawtooth', 0.3);
-      this.spawnFilteredNoise(ctx, input, now, 0.56, 'bandpass', 1400, 180, 0.26);
-      this.spawnMetallicShimmer(ctx, input, now, 1180 * pitch, 0.52, 0.16);
+      this.mixer.triggerDucking(0.42, 0.85);
+      this.mixer.assetBank.playCategorySample(ctx, input, 'EXPLOSIONS', undefined, {
+        gain: 0.85,
+        pitchMin: 0.75,
+        pitchMax: 0.95,
+        groupKey: 'boss_ult_exp',
+        maxGroupPolyphony: 2,
+      });
+      this.spawnToneSweep(ctx, input, now, 155, 22, 0.76, 'sawtooth', 0.34);
+      this.spawnFilteredNoise(ctx, input, now, 0.58, 'bandpass', 1500, 160, 0.28);
+      this.spawnMetallicShimmer(ctx, input, now, 1180 * pitch, 0.56, 0.18);
       return;
     }
 
@@ -460,10 +529,10 @@ export class AudioDirector {
         this.mixer.triggerDucking(0.45, 0.85);
         this.playCinematicImpact('ultimate', opts?.worldPos, 1.15);
       }
-      this.spawnFilteredNoise(ctx, input, now, isUlt ? 0.45 : 0.24, 'bandpass', spec.whooshCutHz * 1.5, spec.whooshCutHz * 0.35, 0.16);
-      this.spawnToneSweep(ctx, input, now, baseHz * 2.1, baseHz * 0.42, isUlt ? 0.45 : 0.22, 'sawtooth', 0.14);
+      this.spawnFilteredNoise(ctx, input, now, isUlt ? 0.45 : 0.24, 'bandpass', spec.whooshCutHz * 1.5, spec.whooshCutHz * 0.35, 0.18);
+      this.spawnToneSweep(ctx, input, now, baseHz * 2.1, baseHz * 0.42, isUlt ? 0.45 : 0.22, 'sawtooth', 0.16);
       if (spec.hasEnergy) {
-        this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * 1.35, isUlt ? 0.48 : 0.24, 0.09);
+        this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * 1.35, isUlt ? 0.48 : 0.24, 0.1);
       }
       return;
     }
@@ -480,34 +549,70 @@ export class AudioDirector {
       const isParry = event === 'perfect_parry' || event === 'parry_clang';
       const isClash = event === 'weapon_clash' || event === 'metal_clash';
       if (isParry) this.music.triggerStinger('parry');
+      this.mixer.assetBank.playCategorySample(ctx, input, 'IMPACTS', undefined, {
+        gain: (isParry ? 0.82 : isClash ? 0.72 : 0.6) * forceScale,
+        pitchMin: isParry ? 1.0 : 0.86,
+        pitchMax: isParry ? 1.24 : 1.16,
+        groupKey: isParry ? 'parry_imp_smp' : 'clash_imp_smp',
+        maxGroupPolyphony: 5,
+      });
       const ringHz = isParry ? 2550 : isClash ? 2180 : 620;
-      this.spawnMetallicShimmer(ctx, input, now, ringHz * pitch, isParry || isClash ? 0.42 : 0.25, (isParry ? 0.24 : isClash ? 0.22 : 0.14) * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now, ringHz * pitch, isParry || isClash ? 0.46 : 0.28, (isParry ? 0.26 : isClash ? 0.24 : 0.15) * forceScale);
       if (isClash || isParry) {
-        this.spawnMetallicShimmer(ctx, input, now, 3260 * pitch, 0.28, 0.16 * forceScale);
-        this.spawnMetallicShimmer(ctx, input, now, 1340 * pitch, 0.32, 0.14 * forceScale);
+        this.spawnMetallicShimmer(ctx, input, now, 3260 * pitch, 0.34, 0.18 * forceScale);
+        this.spawnMetallicShimmer(ctx, input, now, 1340 * pitch, 0.36, 0.16 * forceScale);
       }
-      this.spawnToneSweep(ctx, input, now, isParry ? 440 : isClash ? 360 : 210, 62, 0.18, 'triangle', (isClash ? 0.2 : 0.16) * forceScale);
-      this.spawnFilteredNoise(ctx, input, now, 0.14, 'highpass', 1800, 750, (isClash ? 0.17 : 0.12) * forceScale);
+      this.spawnToneSweep(ctx, input, now, isParry ? 380 : isClash ? 310 : 185, 52, 0.2, 'triangle', (isClash ? 0.22 : 0.18) * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.16, 'highpass', 2100, 750, (isClash ? 0.18 : 0.13) * forceScale);
       return;
     }
 
-    // 4. Hit Events (weapon_hit, armor_hit, critical_hit) modulated by target material & force
+    // 4. Hit Events (weapon_hit, armor_hit, critical_hit) — Heavy multi-layer AAA punch + blade/armor texture
     if (event === 'weapon_hit' || event === 'armor_hit' || event === 'critical_hit') {
       const mat: TargetImpactMaterial = opts?.material || (event === 'armor_hit' ? 'armor' : 'flesh');
       const isCrit = event === 'critical_hit';
-      const subVol = (isCrit ? 0.24 : 0.15) * Math.min(1.4, spec.weight) * forceScale;
 
-      this.spawnToneSweep(ctx, input, now, isCrit ? 210 : 145, 38, isCrit ? 0.24 : 0.15, isCrit ? 'sawtooth' : 'triangle', subVol);
+      // Layer A: Real CC0 punch/impact/weapon audio
+      this.mixer.assetBank.playCategorySample(
+        ctx,
+        input,
+        isCrit ? 'EXPLOSIONS' : mat === 'armor' || mat === 'shield' ? 'IMPACTS' : 'COMBAT',
+        undefined,
+        {
+          gain: (isCrit ? 0.78 : 0.7) * Math.min(1.35, spec.weight) * forceScale,
+          pitchMin: isCrit ? 0.85 : 0.88,
+          pitchMax: isCrit ? 1.12 : 1.14,
+          groupKey: isCrit ? 'hit_crit_smp' : `hit_${mat}_smp`,
+          maxGroupPolyphony: 6,
+        },
+      );
+      // Layer B: Tight sub-kick chest impact for cinematic punch
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isCrit ? 'massive_boss' : 'punchy_club', {
+        gain: (isCrit ? 0.58 : 0.38) * forceScale,
+        pitchMin: 0.74,
+        pitchMax: 0.94,
+        filterCutoffHz: isCrit ? 900 : 480,
+        groupKey: 'hit_wp_sub',
+        maxGroupPolyphony: 4,
+      });
+
+      const subVol = (isCrit ? 0.34 : 0.24) * Math.min(1.35, spec.weight) * forceScale;
+      this.spawnToneSweep(ctx, input, now, isCrit ? 175 : 122, 30, isCrit ? 0.28 : 0.19, isCrit ? 'sawtooth' : 'sine', subVol);
 
       if (mat === 'armor' || mat === 'shield' || mat === 'stone') {
-        this.spawnMetallicShimmer(ctx, input, now, (mat === 'stone' ? 540 : 1680) * pitch, 0.2, 0.11 * forceScale);
-        this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 1800, 620, 0.12 * forceScale);
+        this.spawnMetallicShimmer(ctx, input, now, (mat === 'stone' ? 540 : 1840) * pitch, 0.26, 0.16 * forceScale);
+        this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 2200, 620, 0.18 * forceScale);
       } else {
-        this.spawnFilteredNoise(ctx, input, now, 0.12, 'lowpass', 1100, 180, 0.14 * forceScale);
+        // Sharp blade/impact snap + meaty low-mid body instead of flat stick click
+        this.spawnFilteredNoise(ctx, input, now, 0.09, 'highpass', 2400, 900, 0.13 * forceScale);
+        this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 1050, 160, 0.2 * forceScale);
+        if (family !== 'hammer') {
+          this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch, 0.16, 0.085 * forceScale);
+        }
       }
 
       if (isCrit && lod !== 'far') {
-        this.spawnMetallicShimmer(ctx, input, now, 1320 * pitch, 0.26, 0.1);
+        this.spawnMetallicShimmer(ctx, input, now, 1620 * pitch, 0.34, 0.15);
       }
       return;
     }
@@ -554,7 +659,7 @@ export class AudioDirector {
   // =========================================================================
   public playFootstep(surface: SurfaceMaterial, speed: number, worldPos?: { x: number; y: number; z: number }) {
     if (!this.mixer.canTrigger('footstep', 130)) return;
-    const route = this.mixer.allocateRoute('character', 0.14, {
+    const route = this.mixer.allocateRoute('movement', 0.18, {
       worldPos,
       priority: 3,
       reverbSend: 0.12,
@@ -563,6 +668,16 @@ export class AudioDirector {
     const { ctx, now, input } = route;
     const vScale = Math.min(1.35, 0.5 + speed / 24);
     const jitter = 0.9 + Math.random() * 0.2;
+
+    // Try real CC0 footstep sample first (anti-repeat variation engine)
+    const sampled = this.mixer.assetBank.playCategorySample(ctx, input, 'FOOTSTEPS', undefined, {
+      gain: Math.min(0.65, 0.34 * vScale),
+      pitchMin: 0.9,
+      pitchMax: 1.12,
+      groupKey: `foot_${surface}`,
+      maxGroupPolyphony: 4,
+    });
+    if (sampled) return;
 
     if (surface === 'water') {
       this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 1500 * jitter, 460, 0.11 * vScale);
@@ -722,7 +837,7 @@ export class AudioDirector {
     }
 
     const dur = stage === 'roar' || stage === 'enrage' || stage === 'phase_transition' || stage === 'ultimate' ? 0.85 : 0.38;
-    const route = this.mixer.allocateRoute(stage === 'ultimate' ? 'cinematic' : 'combat', dur, {
+    const route = this.mixer.allocateRoute(stage === 'ultimate' ? 'cinematic' : isBoss ? 'boss' : 'combat', dur, {
       worldPos,
       priority: isBoss ? 9 : 6,
       maxDistance: isBoss ? 220 : 105,
@@ -742,16 +857,41 @@ export class AudioDirector {
 
     if (stage === 'roar' || stage === 'awakening' || stage === 'enrage' || stage === 'phase_transition' || stage === 'intro') {
       if (isBoss) this.mixer.triggerDucking(0.38, 1.0);
+      // Layer multi-layer synthesized boss roar / monster CC0 sample underneath procedural sub punch
+      const subCat = stage === 'awakening' || stage === 'intro' ? 'boss_awake' : stage === 'enrage' ? 'boss_enrage' : 'boss_roar';
+      this.mixer.assetBank.playCategorySample(ctx, input, isBoss ? 'BOSSES' : 'MONSTERS', isBoss ? subCat : undefined, {
+        gain: isBoss ? 0.72 : 0.52,
+        pitchMin: isBoss ? 0.9 : 0.86,
+        pitchMax: isBoss ? 1.08 : 1.16,
+        groupKey: isBoss ? 'boss_roar_smp' : 'monster_roar_smp',
+        maxGroupPolyphony: 3,
+      });
       this.spawnToneSweep(ctx, input, now, pitchBase * 1.25, pitchBase * 0.58, 0.72, 'sawtooth', 0.22 * scaleWeight);
       this.spawnToneSweep(ctx, input, now, pitchBase * 0.65, 34, 0.75, 'sine', 0.2 * scaleWeight);
       this.spawnFilteredNoise(ctx, input, now, 0.68, 'bandpass', 520, 140, 0.16 * scaleWeight);
     } else if (stage === 'charge' || stage === 'special' || stage === 'ultimate') {
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isBoss ? 'massive_boss' : 'industrial', {
+        gain: 0.56,
+        pitchMin: 0.92,
+        pitchMax: 1.04,
+        groupKey: 'boss_charge_kick',
+        maxGroupPolyphony: 2,
+      });
       this.spawnToneSweep(ctx, input, now, pitchBase * 1.1, pitchBase * 3.1, 0.45, 'sawtooth', 0.16 * scaleWeight);
       this.spawnFilteredNoise(ctx, input, now, 0.4, 'bandpass', 700, 2100, 0.13);
       if (stage === 'ultimate') {
         this.playCinematicImpact('boss_roar', worldPos, 1.3);
       }
     } else if (stage === 'movement') {
+      if (isBoss) {
+        this.mixer.assetBank.playCategorySample(ctx, input, 'BOSSES', 'boss_stomp', {
+          gain: 0.55,
+          pitchMin: 0.9,
+          pitchMax: 1.08,
+          groupKey: 'boss_stomp_smp',
+          maxGroupPolyphony: 3,
+        });
+      }
       this.spawnToneSweep(ctx, input, now, 72, 30, 0.2, 'sine', 0.14 * scaleWeight);
       this.spawnFilteredNoise(ctx, input, now, 0.16, 'lowpass', 360, 80, 0.1);
     } else if (stage === 'defeat') {
@@ -939,6 +1079,92 @@ export class AudioDirector {
 
   public previewSkillSignature(sig: SkillSoundSignature, worldPos?: { x: number; y: number; z: number }) {
     this.skills.previewSignature(sig, worldPos);
+  }
+
+  public async getAudioBankIndex(): Promise<AudioBankIndex | null> {
+    return this.mixer.assetBank.ensureIndex();
+  }
+
+  public async previewLibraryAsset(assetId: string): Promise<boolean> {
+    const ctx = this.mixer.ensureContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const asset = this.mixer.assetBank.getAsset(assetId);
+    const busName =
+      asset?.category === 'KICK'
+        ? 'kick'
+        : asset?.category === 'BASS'
+          ? 'bass'
+          : asset?.category === 'BOSSES' || asset?.category === 'MONSTERS'
+            ? 'boss'
+            : asset?.category === 'WEATHER'
+              ? 'weather'
+              : asset?.category === 'UI'
+                ? 'ui'
+                : 'master';
+    const dest = this.mixer.getBusNode(busName) || ctx.destination;
+    return this.mixer.assetBank.previewAsset(ctx, dest, assetId, 0.85);
+  }
+
+  /** Unified event-driven audio director dispatcher mapped cleanly to real sample layers & synth fallbacks. */
+  public emitEvent(eventId: AudioEventId, opts?: SpatialEmitOptions) {
+    const ctx = this.mixer.ensureContext();
+    const wp = opts?.worldPos;
+    switch (eventId) {
+      case 'CHARACTER_RUN_START': return this.playMovementAction('sprint', this.surfaceMat, opts);
+      case 'CHARACTER_FOOTSTEP': return this.playFootstep(this.surfaceMat, 14, wp);
+      case 'CHARACTER_JUMP': return this.playMovementAction('super_jump', this.surfaceMat, opts);
+      case 'CHARACTER_DOUBLE_JUMP': return this.playMovementAction('double_jump', this.surfaceMat, opts);
+      case 'CHARACTER_LAND': return this.playMovementAction('landing', this.surfaceMat, opts);
+      case 'CHARACTER_HEAVY_LAND': return this.playMovementAction('heavy_landing', this.surfaceMat, opts);
+      case 'CHARACTER_DASH': return this.playMovementAction('dash', this.surfaceMat, opts);
+      case 'CHARACTER_TELEPORT': return this.playMovementAction('teleport', this.surfaceMat, opts);
+      case 'CHARACTER_FLIGHT_START': return this.playMovementAction('free_flight', this.surfaceMat, opts);
+      case 'CHARACTER_FLIGHT_DIVE': return this.playMovementAction('meteor_descent', this.surfaceMat, opts);
+      case 'CHARACTER_FLIGHT_SPIRAL': return this.playMovementAction('spiral_flight', this.surfaceMat, opts);
+      case 'CHARACTER_ATTACK_LIGHT': return this.playWeaponEvent('light_attack', 'sword', opts);
+      case 'CHARACTER_ATTACK_HEAVY': return this.playWeaponEvent('heavy_attack', 'greatsword', opts);
+      case 'CHARACTER_PARRY': return this.playWeaponEvent('perfect_parry', 'sword', opts);
+      case 'CHARACTER_CRIT': return this.playWeaponEvent('critical_hit', 'legendary', opts);
+      case 'WEAPON_CLASH': return this.playWeaponEvent('weapon_clash', 'sword', opts);
+      case 'BOSS_SPAWN': return this.playBossAudio('awakening', 'boss', true, wp);
+      case 'BOSS_ROAR': return this.playBossAudio('roar', 'boss', true, wp);
+      case 'BOSS_STOMP': return this.playBossAudio('movement', 'boss', true, wp);
+      case 'BOSS_ENRAGE': return this.playBossAudio('enrage', 'boss', true, wp);
+      case 'BOSS_ULTIMATE': return this.playBossAudio('ultimate', 'boss', true, wp);
+      case 'BOSS_DEFEAT': return this.playBossAudio('defeat', 'boss', true, wp);
+      case 'SKILL_EXPLOSION': return this.playCinematicImpact('explosion', wp, 1.15);
+      case 'SKILL_MAGIC_FIRE': return this.skills.playSkillStage('impact', { element: 'fire', pattern: 'fire_tornado' }, wp || 0);
+      case 'SKILL_MAGIC_ICE': return this.skills.playSkillStage('impact', { element: 'ice', pattern: 'ice_storm' }, wp || 0);
+      case 'SKILL_MAGIC_LIGHTNING': return this.skills.playSkillStage('impact', { element: 'lightning', pattern: 'lightning_spear' }, wp || 0);
+      case 'SKILL_MAGIC_VOID': return this.skills.playSkillStage('impact', { element: 'void', pattern: 'black_hole_devour' }, wp || 0);
+      case 'WEATHER_THUNDER': {
+        const p = wp || this.mixer.listenerPos;
+        return this.scheduleThunderFromFlash(p.x + 20, p.y + 18, p.z - 16);
+      }
+      case 'WEATHER_STORM_PULSE': {
+        if (!ctx) return;
+        const wBus = this.mixer.getBusNode('weather');
+        if (wBus) this.mixer.assetBank.playCategorySample(ctx, wBus, 'WEATHER', 'weather_thunder', { gain: 0.55, groupKey: 'weather_pulse', maxGroupPolyphony: 2 });
+        return;
+      }
+      case 'CINEMATIC_DROP': {
+        if (ctx) {
+          const cBus = this.mixer.getBusNode('cinematic');
+          if (cBus) this.mixer.assetBank.playCategorySample(ctx, cBus, 'CINEMATIC', 'cinematic_drop', { gain: 0.72, groupKey: 'cine_drop', maxGroupPolyphony: 2 });
+        }
+        return this.playCinematicImpact('ultimate', wp, 1.15);
+      }
+      case 'CINEMATIC_RISER': {
+        if (ctx) {
+          const cBus = this.mixer.getBusNode('cinematic');
+          if (cBus) this.mixer.assetBank.playCategorySample(ctx, cBus, 'CINEMATIC', 'cinematic_riser', { gain: 0.65, groupKey: 'cine_riser', maxGroupPolyphony: 2 });
+        }
+        return;
+      }
+    }
   }
 
   public playEffect(kind: AudioKind, worldPos?: { x: number; y: number; z: number }) {

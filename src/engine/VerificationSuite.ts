@@ -519,16 +519,16 @@ export async function runVerificationSuite(ctx: VerificationContext): Promise<Ve
     return `200/200 Story Missions (10 Chương) · 0 lỗi bản đồ/tọa độ · 10 Skill Siêu Nhân · SaveSystem V2 FNV-1a OK`;
   });
 
-  // 17. 100 Active Heroes, 180s Boss Interval, 10-Skill Bosses & Head Hitbox Weak-Point
-  await runCheck(17, '17. 100 Tướng Chiến Đấu, 2 Boss Cách 180s, ≥8 Skill Boss & Hitbox Đầu', () => {
-    if (ctx.fighters.length !== 100) {
-      throw new Error(`Số lượng tướng thực tế phải là 100, hiện có ${ctx.fighters.length}.`);
+  // 17. 30 Active Heroes (15v15), 180s Boss Interval, 10-Skill Bosses & Head Hitbox Weak-Point
+  await runCheck(17, '17. 30 Tướng (15v15), 2 Boss Cách 180s, ≥8 Skill Boss & Hitbox Đầu', () => {
+    if (ctx.fighters.length !== 30) {
+      throw new Error(`Số lượng tướng thực tế phải là 30, hiện có ${ctx.fighters.length}.`);
     }
     const roleCounts: Record<string, number> = { duelist: 0, guardian: 0, boss_hunter: 0, objective: 0 };
     for (const f of ctx.fighters) {
       roleCounts[f.tacticalRole] = (roleCounts[f.tacticalRole] || 0) + 1;
     }
-    if (roleCounts.duelist < 35 || roleCounts.guardian < 20 || roleCounts.boss_hunter < 15 || roleCounts.objective < 10) {
+    if (roleCounts.duelist < 10 || roleCounts.guardian < 6 || roleCounts.boss_hunter < 5 || roleCounts.objective < 3) {
       throw new Error(`Phân bổ vai trò chiến trường chưa cân bằng: ${JSON.stringify(roleCounts)}`);
     }
     const sched = ctx.enemies.getBossScheduleState();
@@ -548,7 +548,7 @@ export async function runVerificationSuite(ctx: VerificationContext): Promise<Ve
         throw new Error('Hitbox Đầu Boss không nằm cao hơn Thân/Chân.');
       }
     }
-    return `100/100 Tướng độc lập (${roleCounts.duelist}/${roleCounts.guardian}/${roleCounts.boss_hunter}/${roleCounts.objective}) · Boss #2 sau 180s · 1.000/1.000 Boss ≥8 skill · Head Hitbox OK`;
+    return `30/30 Tướng 15v15 (${roleCounts.duelist}/${roleCounts.guardian}/${roleCounts.boss_hunter}/${roleCounts.objective}) · Boss #2 sau 180s · 1.000/1.000 Boss ≥8 skill · Head Hitbox OK`;
   });
 
   return {

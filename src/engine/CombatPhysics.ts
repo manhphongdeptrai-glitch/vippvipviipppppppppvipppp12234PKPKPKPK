@@ -475,6 +475,8 @@ export function applyHitPhysics(
   };
 }
 
+const _ragdollObsOut: SpatialEntry<SolidObstacle>[] = [];
+
 export function stepRagdollSolver(
   state: RagdollPhysicsState,
   pos: THREE.Vector3,
@@ -489,6 +491,7 @@ export function stepRagdollSolver(
   onWallImpact?: (ev: WallImpactEvent) => void,
   onGroundSlam?: (ev: GroundSlamEvent) => void,
   isAcrobaticActive = false,
+  obstacleGrid?: SpatialHashGrid<SolidObstacle> | null,
 ): { newVelY: number; newGrounded: boolean; pose: RagdollPoseOffset; activeAnimOverride: HeroAnimState | null } {
   if (state.wallImpactCooldown > 0) state.wallImpactCooldown = Math.max(0, state.wallImpactCooldown - dt);
   if (state.freezeStiffTimer > 0) state.freezeStiffTimer = Math.max(0, state.freezeStiffTimer - dt);
@@ -544,9 +547,14 @@ export function stepRagdollSolver(
         onWallImpact?.({ x: pos.x, y: pos.y + 1.1, z: pos.z, speed: intoWall });
       }
     } else {
-      // Check nearby solid pillars/rocks/walls
-      for (let i = 0; i < obstacles.length; i++) {
-        const ob = obstacles[i];
+      // Check nearby solid pillars/rocks/walls using O(1) SpatialHashGrid when available
+      let obsLen = obstacles.length;
+      if (obstacleGrid) {
+        obstacleGrid.queryRadius(pos.x, pos.z, radius + 3.5, _ragdollObsOut);
+        obsLen = _ragdollObsOut.length;
+      }
+      for (let i = 0; i < obsLen; i++) {
+        const ob = obstacleGrid ? _ragdollObsOut[i].item : obstacles[i];
         const dx = pos.x - ob.x;
         const dz = pos.z - ob.z;
         const minR = ob.radius + radius + 0.35;

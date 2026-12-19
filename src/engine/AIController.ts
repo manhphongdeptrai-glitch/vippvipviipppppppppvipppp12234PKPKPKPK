@@ -9,9 +9,12 @@ import {
 } from './CombatSystem';
 import { SolidObstacle } from './environment';
 import { InteractiveBattlefield } from './InteractiveBattlefield';
+import { WARZONE_CENTERS } from './MapManager';
 import { MovementEngine, MovementStepInput } from './MovementEngine';
 import { SkillConfig, SkillEffectType } from './SkillDatabase';
+import { SpatialEntry, SpatialHashGrid } from './SpatialHashGrid';
 import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
+import type { VfxSystem } from './vfx';
 
 export interface AILodOptions {
   skipRigAnim?: boolean;
@@ -23,11 +26,72 @@ export class AIController {
   private readonly _steer = new THREE.Vector3();
   private readonly _yawRef = { yaw: 0 };
   private movementEngine: MovementEngine | null = null;
+  private vfx: VfxSystem | null = null;
   private readonly fighterTactics = new WeakMap<FighterRuntime, AITacticSpec>();
   private readonly _bossCrowderCounts = new Map<string, number>();
+  private readonly _targetById = new Map<string, DamageableTarget>();
+  private readonly _bossTargets: DamageableTarget[] = [];
+  private readonly _targetGrid = new SpatialHashGrid<DamageableTarget>(24);
+  private readonly _targetQuery: SpatialEntry<DamageableTarget>[] = [];
+  private readonly _lowHpAlliesA: DamageableTarget[] = [];
+  private readonly _lowHpAlliesB: DamageableTarget[] = [];
+  private readonly _stallAccum = new WeakMap<FighterRuntime, number>();
+  private readonly _roamState = new WeakMap<
+    FighterRuntime,
+    { cooldown: number; zoneIdx: number; transitTimer: number }
+  >();
+  private readonly _monsterTargets: DamageableTarget[] = [];
+  private _aiFrameIndex = 0;
+
+  /** Precompute shared spatial stats once per frame to eliminate O(N²·B) and O(N²) ally-rescue & targeting scans */
+  public beginFrame(allTargets: DamageableTarget[]) {
+    this._aiFrameIndex = (this._aiFrameIndex + 1) & 1023;
+    this._bossCrowderCounts.clear();
+    this._targetById.clear();
+    this._bossTargets.length = 0;
+    this._targetGrid.clear();
+    this._lowHpAlliesA.length = 0;
+    this._lowHpAlliesB.length = 0;
+    this._monsterTargets.length = 0;
+
+    for (let i = 0; i < allTargets.length; i++) {
+      const t = allTargets[i];
+      this._targetById.set(t.id, t);
+      if (t.dead) continue;
+      this._targetGrid.insert(t.id, t.pos.x, t.pos.z, t.radius, t);
+      if (t.isBoss) {
+        this._bossTargets.push(t);
+      } else if (t.team === 'monster') {
+        this._monsterTargets.push(t);
+      } else if (t.hp / Math.max(1, t.maxHp) < 0.35) {
+        if (t.team === 'teamA') this._lowHpAlliesA.push(t);
+        else this._lowHpAlliesB.push(t);
+      }
+    }
+
+    for (let i = 0; i < this._bossTargets.length; i++) {
+      const b = this._bossTargets[i];
+      let crowders = 0;
+      const bx = b.pos.x;
+      const bz = b.pos.z;
+      this._targetGrid.queryRadius(bx, bz, 28, this._targetQuery);
+      for (let k = 0; k < this._targetQuery.length; k++) {
+        const h = this._targetQuery[k].item;
+        if (h.dead || h.isBoss || h.team === 'monster') continue;
+        const dx = h.pos.x - bx;
+        const dz = h.pos.z - bz;
+        if (dx * dx + dz * dz < 784) crowders++;
+      }
+      this._bossCrowderCounts.set(b.id, crowders);
+    }
+  }
 
   public setMovementEngine(mgr: MovementEngine) {
     this.movementEngine = mgr;
+  }
+
+  public setVfxSystem(vfx: VfxSystem) {
+    this.vfx = vfx;
   }
 
   public getTacticForFighter(f: FighterRuntime): AITacticSpec {
@@ -51,10 +115,15 @@ export class AIController {
       (f.movement.cooldowns[3] || 0) <= 0 || // PHANTOM_LEAP
       (f.movement.cooldowns[1] || 0) <= 0;   // HYPER_FLIGHT
 
-    if (isRanged || selfAirborne || headHeightDelta <= 7.5 || hasVerticalMobility || (dist !== undefined && dist > 6.5)) {
+    // Rotate 1 out of 4 melee ground attackers onto Body/Legs/Armor when Head is crowded or unreachable
+    const preferLowerFlank = !isRanged && !selfAirborne && f.charDef.index % 4 === 3 && headHeightDelta > 5.0;
+    if (!preferLowerFlank && (isRanged || selfAirborne || headHeightDelta <= 7.5 || hasVerticalMobility || (dist !== undefined && dist > 6.5))) {
       return headPos;
     }
-    return target.hitboxes?.body.pos || target.hitboxes?.legs.pos || target.pos;
+    if (f.charDef.index % 2 === 0 && target.hitboxes?.body.pos) {
+      return target.hitboxes.body.pos;
+    }
+    return target.hitboxes?.legs.pos || target.hitboxes?.armor.pos || target.pos;
   }
 
   private selectTacticForSituation(
@@ -66,20 +135,20 @@ export class AIController {
   ): AITacticSpec {
     const hpRatio = f.hp / Math.max(1, f.maxHp);
 
-    // 1. Ally Rescue when a nearby teammate is critical (< 35% HP)
-    for (let i = 0; i < allTargets.length; i++) {
-      const a = allTargets[i];
-      if (a.dead || a.team !== f.team || a.id === f.id) continue;
-      if (a.hp / Math.max(1, a.maxHp) < 0.35) {
-        const dAlly = Math.hypot(a.pos.x - f.pos.x, a.pos.z - f.pos.z);
-        if (dAlly < 28) {
-          return AI_TACTICS_20[9]; // ally_rescue
-        }
+    // 1. O(k) Ally Rescue using pre-indexed low-HP list built once per frame in beginFrame()
+    const lowAllies = f.team === 'teamA' ? this._lowHpAlliesA : this._lowHpAlliesB;
+    for (let i = 0; i < lowAllies.length; i++) {
+      const a = lowAllies[i];
+      if (a.id === f.id) continue;
+      const dx = a.pos.x - f.pos.x;
+      const dz = a.pos.z - f.pos.z;
+      if (dx * dx + dz * dz < 784) {
+        return AI_TACTICS_20[9]; // ally_rescue
       }
     }
 
-    // 2. Trap-Breaker / Evasion when near hazards or traps
-    if (battlefield && battlefield.getNearestHazardWarning(f.pos)) {
+    // 2. Trap-Breaker / Evasion when near hazards or traps (only inside central hazard zone)
+    if (battlefield && Math.abs(f.pos.x) < 175 && Math.abs(f.pos.z) < 175 && battlefield.getNearestHazardWarning(f.pos)) {
       return AI_TACTICS_20[16]; // trap_breaker
     }
 
@@ -131,12 +200,18 @@ export class AIController {
     const nx = dx / len;
     const nz = dz / len;
 
-    // Smooth, wide tactical flank without tight spinning in place
+    // Orbit direction & tactic-driven flank / zigzag / encirclement offset
     const baseSign = f.charDef.index % 2 === 0 ? 1 : -1;
-    const flankCadence = Math.floor(elapsed * 0.35 + f.charDef.index * 0.5) % 2 === 0 ? baseSign : -baseSign;
-    const flankScale = tactic.id === 'zigzag_evasion' ? Math.sin(elapsed * 1.4 + f.charDef.index) * 0.72 : flankCadence * 0.6;
-    const strafeX = -nz * flankScale;
-    const strafeZ = nx * flankScale;
+    const orbitPhase =
+      tactic.id === 'zigzag_evasion'
+        ? Math.sin(elapsed * 4.2 + f.charDef.index) >= 0
+          ? 1.35
+          : -1.35
+        : Math.floor(elapsed * 0.55 + f.charDef.index * 0.7) % 2 === 0
+          ? baseSign
+          : -baseSign;
+    const strafeX = -nz * orbitPhase;
+    const strafeZ = nx * orbitPhase;
 
     const isRanged = f.charDef.combatStyle === 'ranged' || f.charDef.combatStyle === 'magic';
     const pref = isRanged
@@ -146,23 +221,25 @@ export class AIController {
         : Math.max(2.3, f.charDef.preferredRange);
     let radialWeight = 0;
     if (dist < pref * 0.78) radialWeight = -0.68;
-    else if (dist > pref * 1.15) radialWeight = 0.88;
-    else radialWeight = 0.32;
+    else if (dist > pref * 1.15) radialWeight = 0.78;
+    else radialWeight = 0.16;
 
-    if (tactic.id === 'feigned_retreat') radialWeight = -0.78;
-    if (tactic.id === 'breakthrough_charge') radialWeight = 0.96;
+    if (tactic.id === 'feigned_retreat') radialWeight = -0.75;
+    if (tactic.id === 'breakthrough_charge') radialWeight = 0.92;
 
-    const mx = nx * radialWeight + strafeX * 0.32;
-    const mz = nz * radialWeight + strafeZ * 0.32;
+    const mx = nx * radialWeight + strafeX * 0.88;
+    const mz = nz * radialWeight + strafeZ * 0.88;
     const mLen = Math.max(0.01, Math.hypot(mx, mz));
     return {
       moveX: mx / mLen,
       moveZ: mz / mLen,
       hasInput: true,
-      sprintHeld: sprint || dist > 2.4 || f.berserkTimer > 0 || f.movement.superSpeedTimer > 0 || tactic.id === 'breakthrough_charge',
-      ascendHeld: (aimPos.y - f.pos.y > 3.6 && dist > 4.5) || (target.isBoss === true && f.movement.isFlying && f.pos.y < aimPos.y - 1.5),
+      sprintHeld: sprint || f.berserkTimer > 0 || tactic.id === 'breakthrough_charge',
+      ascendHeld: aimPos.y - f.pos.y > 2.4 || tactic.id === 'aerial_dive_pursuit',
       descendHeld: false,
-      faceTargetYaw: Math.atan2(dx, dz),
+      // Only lock facing toward target when closing in or holding close duel range;
+      // when moving outward or retreating, face smoothly along travel velocity (no moonwalking backward!).
+      faceTargetYaw: radialWeight >= 0 && dist < pref * 1.15 ? Math.atan2(dx, dz) : undefined,
     };
   }
 
@@ -174,55 +251,58 @@ export class AIController {
   ): boolean {
     if (f.combatMove || f.pendingSkill) return false;
     const aimPos = this.getSmartTargetAimPos(f, target, dist);
-    const targetAirborne = aimPos.y - f.pos.y > 2.6;
+    const targetAirborne = aimPos.y - f.pos.y > 2.2;
     const selfAirborne = !f.grounded;
     const hpRatio = f.hp / Math.max(1, f.maxHp);
     const combo = ((f.combatMoveComboStep || 1) % 3) + 1;
 
-    // 0. Leaping Boss Head-Stomp when approaching or leaping up toward Boss Head
-    if (target.isBoss && dist > 4.2 && dist < 18 && (f.combatMoveCooldowns['head_stomp'] || 0) <= 0 && Math.random() < 0.28) {
+    // 0. Leaping Boss Head-Stomp ("Đạp Đầu Boss") when rushing a colossal Boss!
+    if (target.isBoss && dist < 24 && (f.combatMoveCooldowns['head_stomp'] || 0) <= 0 && Math.random() < 0.45) {
       return combat.startDynamicCombatMove(f, 'head_stomp', aimPos, combo);
     }
 
     // 1. Instant Counter after dodging!
-    if (f.dodgeCounterTimer > 0 && dist < 6.8 && (f.combatMoveCooldowns['counter_attack'] || 0) <= 0) {
+    if (f.dodgeCounterTimer > 0 && dist < 6.4 && (f.combatMoveCooldowns['counter_attack'] || 0) <= 0) {
       return combat.startDynamicCombatMove(f, 'counter_attack', aimPos, combo);
     }
 
-    // 2. Airborne 3D Combat & Air Chase (attacks upward toward Boss Head or airborne enemy)
-    if ((f.movement.isFlying || selfAirborne) && dist < 13.5) {
-      return combat.startDynamicCombatMove(
-        f,
-        f.movement.isFlying ? 'flying_attack' : 'aerial_combo',
-        aimPos,
-        combo,
-      );
+    // 2. Airborne 3D Combat & Air Chase
+    if (f.movement.isFlying && dist < 7.0) {
+      return combat.startDynamicCombatMove(f, 'flying_attack', aimPos, combo);
     }
-    if ((targetAirborne || (!f.grounded && dist > 8)) && dist < 36 && (f.combatMoveCooldowns['air_chase'] || 0) <= 0) {
+    if (targetAirborne && dist < 26 && (f.combatMoveCooldowns['air_chase'] || 0) <= 0) {
       return combat.startDynamicCombatMove(f, 'air_chase', aimPos, combo);
     }
+    if (selfAirborne) {
+      if (f.aerialComboStep >= 2 && dist < 7.2 && (f.combatMoveCooldowns['dive_attack'] || 0) <= 0) {
+        return combat.startDynamicCombatMove(f, 'dive_attack', aimPos, combo);
+      }
+      if (dist < 6.4) {
+        return combat.startDynamicCombatMove(f, 'aerial_combo', aimPos, combo);
+      }
+    }
 
-    // 3. Horizontal Gap Closers & Throwing Weapon Throws (5.8m - 36m)
-    if (dist > 5.8 && dist < 36.0) {
-      const gapMoves: CombatMoveId[] = ['dash_slash', 'sliding_attack', 'flying_attack', 'grapple_attack', 'weapon_throw'];
+    // 3. Gap Closers & Throwing Weapon Throws (6m - 24m) — ZERO Teleport / Xuyên Không!
+    if (dist > 6.0 && dist < 24.0) {
+      const gapMoves: CombatMoveId[] = ['dash_slash', 'grapple_attack', 'air_chase', 'sliding_attack', 'weapon_throw'];
       const avail = gapMoves.filter((id) => (f.combatMoveCooldowns[id] || 0) <= 0);
-      if (avail.length > 0 && Math.random() < 0.8) {
+      if (avail.length > 0 && Math.random() < 0.58) {
         const picked = avail[Math.floor(Math.random() * avail.length)];
         return combat.startDynamicCombatMove(f, picked, aimPos, combo);
       }
     }
 
-    // 4. Close-Quarters Horizontal & Sweeping Combat (<= 6.4m) — always pass smart aimPos!
+    // 4. Close-Quarters Agile & Acrobatic Combat (<= 6.4m)
     if (dist <= 6.4) {
       const closePool: CombatMoveId[] = [
         'running_slash',
         'dual_side_sweep',
         'overhead_flurry_5',
-        'dash_slash',
+        'jump_attack',
         'spin_attack',
         'side_dodge_strike',
         'multi_dir_attack',
-        'sliding_attack',
+        'ground_slam',
       ];
       if (f.berserkTimer > 0 || f.heatScore > 20 || hpRatio < 0.65) {
         closePool.push('ultimate_movement_combo');
@@ -358,21 +438,69 @@ export class AIController {
       return;
     }
 
-    // Current target resolution + ally anti-clumping + Boss crowd tracking + injured ally scan
+    // Current target resolution + ally anti-clumping + Boss crowd tracking + injured ally scan (O(1) Map & SpatialHashGrid)
     let target: DamageableTarget | null = null;
     if (f.targetId) {
-      for (let i = 0; i < allTargets.length; i++) {
-        const cand = allTargets[i];
-        if (cand.id === f.targetId && !cand.dead) {
-          target = cand;
-          break;
-        }
+      const cached = this._targetById.get(f.targetId);
+      if (cached && !cached.dead) {
+        target = cached;
       }
     }
+    // Autonomous Continental Warzone Hunting & Roaming Rotation (prevents everyone clustering in Citadel)
+    let roam = this._roamState.get(f);
+    if (!roam) {
+      roam = {
+        cooldown: 11.0 + (f.charDef.index % 7) * 2.1,
+        zoneIdx: f.charDef.index % WARZONE_CENTERS.length,
+        transitTimer: 0,
+      };
+      this._roamState.set(f, roam);
+    }
+    const targetDied = Boolean(f.targetId && !target);
     if (f.targetId && !target) {
       f.movement.pursuitActive = false;
       f.movement.pursuitTimer = 0;
       f.aiPhase = 'CLASH';
+    }
+    roam.cooldown -= dt;
+    if (roam.transitTimer > 0) {
+      roam.transitTimer = Math.max(0, roam.transitTimer - dt);
+      const [rzx, rzz] = WARZONE_CENTERS[roam.zoneIdx];
+      if ((f.pos.x - rzx) ** 2 + (f.pos.z - rzz) ** 2 < 95 * 95) {
+        roam.transitTimer = 0;
+      }
+    }
+    const nearFinishKill = Boolean(target && !target.isBoss && target.hp / Math.max(1, target.maxHp) < 0.28 && Math.hypot(target.pos.x - f.pos.x, target.pos.z - f.pos.z) < 15);
+    if ((roam.cooldown <= 0 || (targetDied && Math.random() < 0.42)) && !nearFinishKill && !f.pendingSkill && !f.combatMove) {
+      roam.cooldown = 15.0 + Math.random() * 9.0;
+      // Pick another warzone (>180m away), prioritizing zones with living Bosses or Monsters
+      let bestZone = (roam.zoneIdx + 1) % WARZONE_CENTERS.length;
+      let bestZoneWeight = -Infinity;
+      for (let z = 0; z < WARZONE_CENTERS.length; z++) {
+        const [wx, wz] = WARZONE_CENTERS[z];
+        const distFromSelf = Math.hypot(wx - f.pos.x, wz - f.pos.z);
+        if (distFromSelf < 180) continue;
+        let w = Math.random() * 14;
+        for (let b = 0; b < this._bossTargets.length; b++) {
+          const boss = this._bossTargets[b];
+          if (!boss.dead && Math.hypot(boss.pos.x - wx, boss.pos.z - wz) < 220) {
+            w += f.tacticalRole === 'boss_hunter' ? 48 : 26;
+          }
+        }
+        for (let m = 0; m < this._monsterTargets.length; m++) {
+          const mon = this._monsterTargets[m];
+          if (!mon.dead && Math.hypot(mon.pos.x - wx, mon.pos.z - wz) < 180) {
+            w += 8;
+          }
+        }
+        if (w > bestZoneWeight) {
+          bestZoneWeight = w;
+          bestZone = z;
+        }
+      }
+      roam.zoneIdx = bestZone;
+      roam.transitTimer = 5.4;
+      f.aiDecisionTimer = 0;
     }
 
     let allySepX = 0;
@@ -383,123 +511,158 @@ export class AIController {
     let nearbyBoss: DamageableTarget | null = null;
     let nearbyBossDist = 999;
 
-    this._bossCrowderCounts.clear();
-    for (let i = 0; i < allTargets.length; i++) {
-      const cand = allTargets[i];
-      if (cand.dead) continue;
-      const dx = f.pos.x - cand.pos.x;
-      const dz = f.pos.z - cand.pos.z;
+    const lowAllies = f.team === 'teamA' ? this._lowHpAlliesA : this._lowHpAlliesB;
+    for (let i = 0; i < lowAllies.length; i++) {
+      const a = lowAllies[i];
+      if (a.id === f.id) continue;
+      const dx = f.pos.x - a.pos.x;
+      const dz = f.pos.z - a.pos.z;
       const dSq = dx * dx + dz * dz;
-
-      if (cand.team === f.team) {
-        if (cand.id !== f.id) {
-          if (dSq < sepRadiusSq && dSq > 0.0001) {
-            const d = Math.sqrt(dSq);
-            const push = (3.4 - d) / 3.4;
-            allySepX += (dx / d) * push;
-            allySepZ += (dz / d) * push;
-          }
-          if (cand.hp / Math.max(1, cand.maxHp) < 0.42 && dSq < endangeredAllyDistSq) {
-            endangeredAllyDistSq = dSq;
-            endangeredAllyPos = cand.pos;
-          }
-        }
-      } else if (cand.isBoss) {
-        const d = Math.sqrt(dSq);
-        if (d < nearbyBossDist) {
-          nearbyBossDist = d;
-          nearbyBoss = cand;
-        }
-        // Estimate crowders around Boss from living nearby heroes within 28m
-        let crowders = 0;
-        for (let k = 0; k < allTargets.length; k++) {
-          const h = allTargets[k];
-          if (h.dead || h.isBoss || h.team === 'monster') continue;
-          const bdx = h.pos.x - cand.pos.x;
-          const bdz = h.pos.z - cand.pos.z;
-          if (bdx * bdx + bdz * bdz < 28 * 28) crowders++;
-        }
-        this._bossCrowderCounts.set(cand.id, crowders);
+      if (dSq < endangeredAllyDistSq) {
+        endangeredAllyDistSq = dSq;
+        endangeredAllyPos = a.pos;
       }
     }
 
-    // Multi-Faction 40 / 25 / 20 / 15 Target Selection (prevents all 100 heroes crowding one Boss!)
+    for (let i = 0; i < this._bossTargets.length; i++) {
+      const b = this._bossTargets[i];
+      if (b.dead) continue;
+      const d = Math.hypot(f.pos.x - b.pos.x, f.pos.z - b.pos.z);
+      if (d < nearbyBossDist) {
+        nearbyBossDist = d;
+        nearbyBoss = b;
+      }
+    }
+
+    this._targetGrid.queryRadius(f.pos.x, f.pos.z, 5.5, this._targetQuery);
+    for (let i = 0; i < this._targetQuery.length; i++) {
+      const cand = this._targetQuery[i].item;
+      if (cand.dead || cand.team !== f.team || cand.id === f.id) continue;
+      const dx = f.pos.x - cand.pos.x;
+      const dz = f.pos.z - cand.pos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < sepRadiusSq && dSq > 0.0001) {
+        const d = Math.sqrt(dSq);
+        const push = (3.4 - d) / 3.4;
+        allySepX += (dx / d) * push;
+        allySepZ += (dz / d) * push;
+      }
+    }
+
+    // Balanced Continental Target Selection: Hunt Bosses, Hunt Invasion Monsters, Fight Rivals & Roam Across All 5 Warzones
     f.aiDecisionTimer -= dt;
     const needTargetPick = !target || f.aiDecisionTimer <= 0;
     if (needTargetPick) {
-      f.aiDecisionTimer = 0.72 + Math.random() * 0.45;
+      f.aiDecisionTimer = 0.45 + Math.random() * 0.25;
       let bestScore = Infinity;
       let chosen: DamageableTarget | null = null;
       const role = f.tacticalRole || 'duelist';
+      const curTargetId = f.targetId;
+      const roamingActive = roam.transitTimer > 0;
+      const [roamX, roamZ] = WARZONE_CENTERS[roam.zoneIdx];
 
-      for (let i = 0; i < allTargets.length; i++) {
-        const cand = allTargets[i];
-        if (cand.dead || cand.team === f.team) continue;
+      const evaluateCandidate = (cand: DamageableTarget) => {
+        if (cand.dead || cand.team === f.team) return;
         const dx = f.pos.x - cand.pos.x;
         const dz = f.pos.z - cand.pos.z;
         const dSq = dx * dx + dz * dz;
-        if (cand.isStealthed && dSq > 42.25) continue;
+        if (cand.isStealthed && dSq > 42.25) return;
         const d = Math.sqrt(dSq);
         const hpRatioCand = cand.hp / Math.max(1, cand.maxHp);
-        const woundedBias = hpRatioCand < 0.38 ? -8.5 : 0;
-        const stickyBonus = cand.id === f.targetId ? -8.0 : 0;
+        const woundedBias = hpRatioCand < 0.35 ? -18.0 : -(1 - hpRatioCand) * 8.0;
+        const stickyBonus = !roamingActive && cand.id === curTargetId ? -3.0 : 0;
         const isRivalHero = cand.team === 'teamA' || cand.team === 'teamB';
+
+        // If on continental roam transit, pull target scoring strongly toward enemies/Bosses in the destination warzone
+        const roamBonus = roamingActive
+          ? Math.hypot(cand.pos.x - roamX, cand.pos.z - roamZ) < 220
+            ? -260.0
+            : 120.0
+          : 0;
 
         let roleBias = 0;
         if (cand.isBoss) {
           const crowders = this._bossCrowderCounts.get(cand.id) ?? 0;
           if (role === 'boss_hunter') {
-            roleBias = d <= 300 ? -36.0 : -18.0;
-            if (crowders > 22) roleBias += (crowders - 22) * 1.4;
-          } else if (role === 'guardian') {
-            roleBias = d < 24 ? -8.0 : 28.0 + crowders * 2.2;
+            roleBias = d <= 900 ? -36.0 : -22.0;
+            if (crowders > 8) roleBias += (crowders - 8) * 3.5;
           } else if (role === 'objective') {
-            roleBias = d < 20 ? 6.0 : 32.0 + crowders * 2.4;
+            roleBias = d < 160 && crowders < 10 ? -24.0 : -4.0 + Math.max(0, crowders - 10) * 3.0;
+          } else if (role === 'guardian') {
+            roleBias = d < 120 && crowders < 9 ? -18.0 : 4.0 + Math.max(0, crowders - 9) * 3.0;
           } else {
-            // 'duelist' (40%): actively fights opposing faction heroes rather than swarming Boss!
-            roleBias = d < 18 && crowders < 8 ? 2.0 : 36.0 + crowders * 2.8;
+            roleBias = d < 95 && crowders < 8 ? -14.0 : 8.0 + Math.max(0, crowders - 8) * 3.0;
           }
         } else if (isRivalHero) {
           if (role === 'duelist') {
-            roleBias = -28.0;
+            roleBias = -16.0;
           } else if (role === 'guardian') {
             let protectBonus = 0;
             if (endangeredAllyPos) {
               const dThreat = Math.hypot(cand.pos.x - endangeredAllyPos.x, cand.pos.z - endangeredAllyPos.z);
-              if (dThreat < 24) protectBonus -= 32.0;
+              if (dThreat < 36) protectBonus -= 20.0;
             }
-            const dHome = Math.hypot(cand.pos.x - f.spawnPos.x, cand.pos.z - f.spawnPos.z);
-            if (dHome < 75) protectBonus -= 14.0;
-            roleBias = -14.0 + protectBonus;
+            roleBias = -11.0 + protectBonus;
           } else if (role === 'objective') {
-            roleBias = hpRatioCand < 0.55 ? -26.0 : -16.0;
+            roleBias = hpRatioCand < 0.5 ? -16.0 : -7.0;
           } else {
-            // 'boss_hunter' still duels opposing heroes if nearby when Boss is far
-            roleBias = d < 26 ? -10.0 : 6.0;
+            roleBias = d < 16 ? -6.0 : 10.0;
           }
         } else {
-          // Non-boss monster / invader
-          roleBias = role === 'objective' ? -22.0 : role === 'boss_hunter' ? -4.0 : -11.0;
+          // Invasion Monsters & Continental Beasts (Wolves, Golems, Wraiths)
+          roleBias =
+            role === 'objective'
+              ? -26.0
+              : role === 'boss_hunter'
+                ? -16.0
+                : d < 95
+                  ? -16.0
+                  : -10.0;
         }
 
-        const score = d + roleBias + woundedBias + stickyBonus;
+        const score = d + roleBias + woundedBias + stickyBonus + roamBonus;
         if (score < bestScore) {
           bestScore = score;
           chosen = cand;
         }
+      };
+
+      for (let i = 0; i < allTargets.length; i++) {
+        evaluateCandidate(allTargets[i]);
       }
       target = chosen;
-      f.targetId = chosen ? chosen.id : null;
+      const nextId = chosen ? (chosen as DamageableTarget).id : null;
+      if (nextId !== curTargetId && nextId) {
+        const pickedDist = chosen
+          ? Math.hypot((chosen as DamageableTarget).pos.x - f.pos.x, (chosen as DamageableTarget).pos.z - f.pos.z)
+          : 0;
+        if (pickedDist > ENGINE_TUNING_100.pursuitEngageMinDist) {
+          f.aiPhase = 'PURSUIT';
+          f.aiPhaseTimer = 4.5;
+        } else {
+          f.aiPhase = 'CLASH';
+        }
+        if (Math.random() < 0.22) {
+          combat['callbacks']?.onFighterBanter?.(f, 'engage');
+        }
+      }
+      f.targetId = nextId;
     }
 
     const distToTarget = target ? Math.hypot(target.pos.x - f.pos.x, target.pos.z - f.pos.z) : 999;
-    const tactic = this.selectTacticForSituation(f, target, distToTarget, allTargets, battlefield);
-    this.fighterTactics.set(f, tactic);
+    const isTacticTick = ((f.charDef.index + this._aiFrameIndex) & 3) === 0;
+    const tactic =
+      isTacticTick || !this.fighterTactics.has(f)
+        ? this.selectTacticForSituation(f, target, distToTarget, allTargets, battlefield)
+        : this.getTacticForFighter(f);
+    if (isTacticTick) {
+      this.fighterTactics.set(f, tactic);
+    }
 
-    // Trap-Breaker & Reactive Hazard Avoidance
+    // Trap-Breaker & Reactive Hazard Avoidance (staggered every 4th frame & inside hazard zone)
     let trapAvoidX = 0;
     let trapAvoidZ = 0;
-    if (battlefield) {
+    if (battlefield && isTacticTick && Math.abs(f.pos.x) < 175 && Math.abs(f.pos.z) < 175) {
       const warn = battlefield.getNearestHazardWarning(f.pos);
       if (warn) {
         if (Math.random() < 0.35) {
@@ -511,23 +674,30 @@ export class AIController {
       }
     }
 
-    // Reactive Agile Evasion against Boss Shockwaves / Heavy Incoming Blows
+    // Reactive Agile Evasion against Boss AoE Telegraphs / Shockwaves / Heavy Incoming Blows
+    const activeTelegraph = this.vfx?.getActiveTelegraphDanger(f.pos.x, f.pos.z, 2.0) || null;
     const bossDangerClose = Boolean(nearbyBoss && nearbyBossDist < nearbyBoss.radius + 9.5 && (f.hitFlashTimer > 0.04 || Math.random() < 0.04));
-    if ((f.hitStunTimer > 0 || bossDangerClose) && !f.pendingSkill && !f.combatMove && f.aiState !== 'DODGE' && Math.random() < 0.22) {
+    if ((activeTelegraph || f.hitStunTimer > 0 || bossDangerClose) && !f.pendingSkill && !f.combatMove && f.aiState !== 'DODGE' && Math.random() < (activeTelegraph ? 0.55 : 0.22)) {
       const threatTarget = target || nearbyBoss;
       const evadeAim = threatTarget ? this.getSmartTargetAimPos(f, threatTarget, distToTarget) : f.pos;
-      if (threatTarget && !f.grounded && (f.combatMoveCooldowns['aerial_evasion'] || 0) <= 0) {
+      const evadeOutX = activeTelegraph ? f.pos.x - activeTelegraph.cx : -Math.sin(f.yaw);
+      const evadeOutZ = activeTelegraph ? f.pos.z - activeTelegraph.cz : -Math.cos(f.yaw);
+      const evadeLen = Math.max(0.01, Math.hypot(evadeOutX, evadeOutZ));
+      if (activeTelegraph && this.movementEngine && !f.movement.isFlying && Math.random() < 0.35) {
+        this._yawRef.yaw = f.yaw;
+        this.movementEngine.engageFlight(f.movement, f.pos, this._yawRef, 3.6);
+      } else if (threatTarget && !f.grounded && (f.combatMoveCooldowns['aerial_evasion'] || 0) <= 0) {
         combat.startDynamicCombatMove(f, 'aerial_evasion', evadeAim, 1);
-      } else if (threatTarget && (f.combatMoveCooldowns['backflip_attack'] || 0) <= 0) {
-        combat.startDynamicCombatMove(f, 'backflip_attack', evadeAim, 1);
       } else if (threatTarget && (f.combatMoveCooldowns['side_dodge_strike'] || 0) <= 0) {
         combat.startDynamicCombatMove(f, 'side_dodge_strike', evadeAim, 1);
+      } else if (threatTarget && (f.combatMoveCooldowns['spin_attack'] || 0) <= 0) {
+        combat.startDynamicCombatMove(f, 'spin_attack', evadeAim, 1);
       } else {
         f.aiState = 'DODGE';
-        f.aiTimer = 0.3;
-        f.invulnTimer = 0.34;
+        f.aiTimer = 0.34;
+        f.invulnTimer = 0.36;
         combat.notifyDodgeWindow(f, 0.95);
-        f.dodgeDir.set(-Math.sin(f.yaw), 0, -Math.cos(f.yaw));
+        f.dodgeDir.set(evadeOutX / evadeLen, 0, evadeOutZ / evadeLen);
       }
     }
 
@@ -603,7 +773,6 @@ export class AIController {
         f.aiState = 'IDLE';
         const dx = f.spawnPos.x - f.pos.x;
         const dz = f.spawnPos.z - f.pos.z;
-        f.yaw = Math.atan2(dx, dz);
         const homeInput: MovementStepInput = {
           moveX: dx / distHome,
           moveZ: dz / distHome,
@@ -613,7 +782,7 @@ export class AIController {
           descendHeld: false,
         };
         f.animTimer += dt;
-        combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 0.55, homeInput, allTargets, applyDamageFn, lodOptions);
+        combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 0.65, homeInput, allTargets, applyDamageFn, lodOptions);
       } else {
         f.aiState = 'VICTORY';
         f.animState = 'victory';
@@ -631,72 +800,77 @@ export class AIController {
     const hpRatio = f.hp / Math.max(1, f.maxHp);
 
     // -------------------------------------------------------------------------
-    // Autonomous COMBAT RE-ENGAGEMENT Loop: CLASH <-> RECOVER_REENGAGE <-> PURSUIT
+    // Autonomous 3-Phase High-Speed Combat Loop: CLASH <-> BREAKAWAY <-> PURSUIT
     // -------------------------------------------------------------------------
-    const wasKnockedOrRecovering =
-      f.knockSlideTimer > 0.05 ||
-      f.hitStunTimer > 0.08 ||
-      f.ragdoll.knockdownTimer > 0 ||
-      f.ragdoll.getUpTimer > 0;
-
-    if (wasKnockedOrRecovering) {
-      f.aiPhase = 'PURSUIT';
-      f.aiPhaseTimer = 5.5;
-      f.movement.pursuitActive = true;
-      f.movement.pursuitTimer = 3.5;
-      f.movement.lockedTargetId = target.id;
-    }
-
     f.aiPhaseTimer -= dt;
     if (f.aiPhase === 'CLASH') {
-      if (f.aiPhaseTimer <= 0 && !wasKnockedOrRecovering) {
-        f.aiPhase = 'BREAKAWAY';
-        f.aiPhaseTimer = 2.4 + Math.random() * 1.6;
-        const awayX = -dx / Math.max(0.01, dist);
-        const awayZ = -dz / Math.max(0.01, dist);
-        const radial = Math.hypot(f.pos.x, f.pos.z);
-        const angle = (Math.random() - 0.5) * 1.35;
-        const cosA = Math.cos(angle);
-        const sinA = Math.sin(angle);
-        let dirX = awayX * cosA - awayZ * sinA;
-        let dirZ = awayX * sinA + awayZ * cosA;
-        if (radial > arenaRadius * 0.72) {
-          dirX = dirX * 0.35 - (f.pos.x / Math.max(1, radial)) * 0.65;
-          dirZ = dirZ * 0.35 - (f.pos.z / Math.max(1, radial)) * 0.65;
-        }
-        const dLen = Math.max(0.01, Math.hypot(dirX, dirZ));
-        f.dodgeDir.set(dirX / dLen, 0, dirZ / dLen);
-        f.yaw = Math.atan2(f.dodgeDir.x, f.dodgeDir.z);
-        if (this.movementEngine) {
-          this._yawRef.yaw = f.yaw;
-          const skillName = f.movement.cooldowns[3] <= 0 ? 'PHANTOM_LEAP' : f.movement.cooldowns[0] <= 0 ? 'SUPER_DASH' : 'SONIC_EVADE';
-          this.movementEngine.executeSupermanSkill(f.movement, skillName, f.pos, this._yawRef, obstacles);
-          this.movementEngine.executeMovementSkill(f.movement, 'world_travel', f.pos, this._yawRef, obstacles);
-        }
-      } else if (dist > 14.0) {
+      if (
+        f.movement.isFlying &&
+        dist < 10.5 &&
+        aimPos.y - f.pos.y < 3.0 &&
+        f.movement.spiralTimer <= 0 &&
+        f.movement.worldTravelTimer <= 0 &&
+        f.movement.hoverTimer <= 0 &&
+        f.movement.flightBurstTimer <= 0
+      ) {
+        f.movement.isFlying = false;
+      }
+
+      if (dist > ENGINE_TUNING_100.pursuitEngageMinDist) {
         f.aiPhase = 'PURSUIT';
-        f.aiPhaseTimer = 5.2;
+        f.aiPhaseTimer = 4.2;
+      } else if (f.aiPhaseTimer <= 0 && dist < 16) {
+        f.aiPhase = 'BREAKAWAY';
+        f.aiPhaseTimer =
+          ENGINE_TUNING_100.breakawayDurationMinSec +
+          Math.random() * (ENGINE_TUNING_100.breakawayDurationMaxSec - ENGINE_TUNING_100.breakawayDurationMinSec);
+        if (!f.combatMove && (f.combatMoveCooldowns['spin_attack'] || 0) <= 0) {
+          combat.startDynamicCombatMove(f, 'spin_attack', aimPos, 1);
+        } else if (!f.combatMove && (f.combatMoveCooldowns['side_dodge_strike'] || 0) <= 0) {
+          combat.startDynamicCombatMove(f, 'side_dodge_strike', aimPos, 1);
+        }
+        // Smooth curving outward arc instead of snapping 180 degrees straight backward
+        const arcSide = f.charDef.index % 2 === 0 ? 1 : -1;
+        const awayAng = Math.atan2(-dx, -dz) + arcSide * (0.45 + Math.random() * 0.45);
+        f.dodgeDir.set(Math.sin(awayAng), 0, Math.cos(awayAng));
+        if (this.movementEngine) {
+          this._yawRef.yaw = awayAng;
+          const tHint = { id: target.id, name: target.name, pos: aimPos, radius: target.radius };
+          if (f.movement.cooldowns[8] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'lightning_dash', f.pos, this._yawRef, obstacles, tHint);
+          } else if (f.movement.cooldowns[0] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'super_speed', f.pos, this._yawRef, obstacles, tHint);
+          } else if (f.movement.cooldowns[10] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'hyper_slide', f.pos, this._yawRef, obstacles, tHint);
+          }
+        }
       }
     } else if (f.aiPhase === 'BREAKAWAY') {
-      if (f.aiPhaseTimer <= 0 || dist >= 135) {
+      if (
+        f.aiPhaseTimer <= 0 ||
+        dist >= ENGINE_TUNING_100.breakawayTargetMaxDist ||
+        (dist >= ENGINE_TUNING_100.breakawayTargetMinDist && Math.random() < 0.04)
+      ) {
         f.aiPhase = 'PURSUIT';
-        f.aiPhaseTimer = 5.6;
-        f.yaw = desiredYaw;
-        f.movement.pursuitActive = true;
-        f.movement.pursuitTimer = 4.2;
+        f.aiPhaseTimer = 4.8;
       } else {
         f.aiState = 'RETREAT';
-        const escX = f.dodgeDir.x;
-        const escZ = f.dodgeDir.z;
-        f.yaw = Math.atan2(escX, escZ);
-        if (this.movementEngine && Math.random() < 0.16) {
-          this._yawRef.yaw = f.yaw;
-          if (f.movement.cooldowns[0] <= 0) {
-            this.movementEngine.executeSupermanSkill(f.movement, 'SUPER_DASH', f.pos, this._yawRef, obstacles);
-          } else if (f.movement.grounded && f.movement.cooldowns[2] <= 0) {
-            this.movementEngine.executeSupermanSkill(f.movement, 'SKY_ROCKET', f.pos, this._yawRef, obstacles);
-          } else if (f.movement.cooldowns[16] <= 0) {
-            this.movementEngine.executeMovementSkill(f.movement, 'world_travel', f.pos, this._yawRef, obstacles);
+        let escX = f.dodgeDir.x;
+        let escZ = f.dodgeDir.z;
+        const radial = Math.hypot(f.pos.x, f.pos.z);
+        if (radial > arenaRadius * 0.78) {
+          escX = -f.pos.x / radial;
+          escZ = -f.pos.z / radial;
+          f.dodgeDir.set(escX, 0, escZ);
+        }
+        if (this.movementEngine && dist < ENGINE_TUNING_100.breakawayTargetMinDist) {
+          this._yawRef.yaw = Math.atan2(escX, escZ);
+          if (f.movement.cooldowns[8] <= 0 && Math.random() < 0.14) {
+            this.movementEngine.executeMovementSkill(f.movement, 'lightning_dash', f.pos, this._yawRef, obstacles);
+          } else if (f.movement.cooldowns[14] <= 0 && dist < 32 && Math.random() < 0.08) {
+            this.movementEngine.executeMovementSkill(f.movement, 'spiral_flight', f.pos, this._yawRef, obstacles);
+          } else if (f.movement.cooldowns[0] <= 0) {
+            this.movementEngine.executeMovementSkill(f.movement, 'super_speed', f.pos, this._yawRef, obstacles);
           }
         }
         const breakawayInput: MovementStepInput = {
@@ -704,7 +878,7 @@ export class AIController {
           moveZ: escZ,
           hasInput: true,
           sprintHeld: true,
-          ascendHeld: false,
+          ascendHeld: f.movement.isFlying && f.pos.y < 14,
           descendHeld: false,
         };
         f.animTimer += dt;
@@ -712,8 +886,7 @@ export class AIController {
         return;
       }
     } else if (f.aiPhase === 'PURSUIT') {
-      f.aiState = f.movement.isFlying || !f.grounded ? 'CHASE' : 'APPROACH';
-      if (dist <= 6.2 || f.aiPhaseTimer <= 0) {
+      if (dist <= 7.5 || f.aiPhaseTimer <= 0) {
         f.aiPhase = 'CLASH';
         f.aiPhaseTimer =
           ENGINE_TUNING_100.breakawayMinIntervalSec +
@@ -725,8 +898,8 @@ export class AIController {
     if (hpRatio < 0.2 && dist < 5.5) {
       f.aiState = 'RETREAT';
       const len = Math.max(0.01, dist);
-      if (Math.random() < 0.08 && !f.combatMove) {
-        combat.startDynamicCombatMove(f, 'backflip_attack', aimPos, 1);
+      if (Math.random() < 0.08 && !f.combatMove && (f.combatMoveCooldowns['side_dodge_strike'] || 0) <= 0) {
+        combat.startDynamicCombatMove(f, 'side_dodge_strike', aimPos, 1);
       }
       const retreatInput: MovementStepInput = {
         moveX: -dx / len,
@@ -741,39 +914,29 @@ export class AIController {
       return;
     }
 
-    // Active Combat: mix Dynamic Combat Moves + Skills + Superman Mobility while fast-strafing
-    const strafeInput = this.buildCombatStrafeInput(f, target, dist, elapsed, tactic, dist > 3.2);
+    // Active Combat: mix Dynamic Combat Moves + Skills while strafing/flanking
+    const strafeInput = this.buildCombatStrafeInput(f, target, dist, elapsed, tactic, dist > 6);
     const chosenSkill = this.chooseBestSkill(f, target, dist);
     const engageRange = Math.max(chosenSkill.castRange, f.charDef.preferredRange);
-    const headElevation = target.isBoss ? Math.max(0, aimPos.y - f.pos.y) : 0;
-
-    // Trigger agile Superman dashes, leaps, upward head-vaults, and slides during live duels
-    if (this.movementEngine && Math.random() < 0.30) {
-      this._yawRef.yaw = f.yaw;
-      const tHint = { id: target.id, name: target.name, pos: aimPos, radius: target.radius };
-      if (target.isBoss && headElevation > 4.2 && f.movement.grounded && f.movement.cooldowns[2] <= 0 && dist < 24) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'SKY_ROCKET', f.pos, this._yawRef, obstacles, tHint);
-      } else if (target.isBoss && headElevation > 4.2 && !f.movement.isFlying && f.movement.cooldowns[1] <= 0 && dist < 34) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'HYPER_FLIGHT', f.pos, this._yawRef, obstacles, tHint);
-        if (f.movement.isFlying) f.movement.flightBurstTimer = 4.2;
-      } else if (dist > 10 && f.movement.cooldowns[0] <= 0 && Math.random() < 0.42) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'SUPER_DASH', f.pos, this._yawRef, obstacles, tHint);
-      } else if (f.grounded && dist > 6.0 && f.movement.cooldowns[5] <= 0 && Math.random() < 0.38) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'TURBO_SLIDE', f.pos, this._yawRef, obstacles, tHint);
-      } else if (f.movement.cooldowns[8] <= 0 && Math.random() < 0.34) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'SONIC_EVADE', f.pos, this._yawRef, obstacles, tHint);
-      } else if (f.grounded && dist > 9.0 && f.movement.cooldowns[3] <= 0 && Math.random() < 0.32) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'PHANTOM_LEAP', f.pos, this._yawRef, obstacles, tHint);
-      }
-      f.yaw = this._yawRef.yaw;
-    }
+    const skipHeavySkills = Boolean(lodOptions?.skipParticles);
 
     if (f.aiPhase !== 'PURSUIT' && !f.combatMove && dist <= Math.max(6.4, chosenSkill.castRange + target.radius * 0.6)) {
+      if (this.movementEngine && !f.grounded && f.movement.jumpCount < f.movement.profile.maxJumps && Math.random() < 0.14) {
+        this._yawRef.yaw = f.yaw;
+        this.movementEngine.executeMovementSkill(f.movement, 'multi_jump', f.pos, this._yawRef, obstacles, {
+          id: target.id,
+          name: target.name,
+          pos: aimPos,
+          radius: target.radius,
+        });
+        f.yaw = this._yawRef.yaw;
+      }
+
       if (chosenSkill.slot === 1 || Math.random() < 0.58) {
         if (this.tryPickDynamicCombatMove(f, target, dist, combat)) {
           f.aiState = 'ATTACK';
           f.animTimer += dt;
-          if (battlefield) battlefield.hitTrapOrStructureAt(f.pos, f.attackPower * 0.85, f.team);
+          if (battlefield && !skipHeavySkills) battlefield.hitTrapOrStructureAt(f.pos, f.attackPower * 0.85, f.team);
           combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 1, strafeInput, allTargets, applyDamageFn, lodOptions);
           return;
         }
@@ -786,15 +949,21 @@ export class AIController {
         combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 1, strafeInput, allTargets, applyDamageFn, lodOptions);
         return;
       }
+
+      // Close-quarters cooldown bridge: keep actively strafing and circling on foot instead of stalling!
+      f.aiState = 'APPROACH';
+      f.animTimer += dt;
+      combat.stepFighterPhysics(f, dt, elapsed, arenaRadius, obstacles, 1, strafeInput, allTargets, applyDamageFn, lodOptions);
+      return;
     }
 
-    // Mid-range dynamic gap-closers & aerial leaps while pursuing back into combat
-    if (dist > 5.8 && dist < 36 && !f.combatMove && Math.random() < 0.38) {
+    // Mid-range dynamic gap-closers & aerial leaps while pursuing
+    if (dist > 6.2 && dist < 32 && !f.combatMove && Math.random() < 0.15) {
       this.tryPickDynamicCombatMove(f, target, dist, combat);
     }
 
-    // Approach or High-Speed Long-Range Pursuit with Tactic Flanking Angle & All 10 Superman Skills
-    f.aiState = dist > engageRange * 1.25 ? 'CHASE' : 'APPROACH';
+    // Approach or High-Speed Long-Range Pursuit with Tactic Flanking Angle (Encirclement / Pincer / Zigzag)
+    f.aiState = dist > engageRange * 1.35 ? 'CHASE' : 'APPROACH';
     let moveInput: MovementStepInput | undefined;
     if (this.movementEngine) {
       this._yawRef.yaw = f.yaw;
@@ -806,37 +975,37 @@ export class AIController {
         tHint,
         obstacles,
         dt,
-        true,
+        (dist > engageRange * 1.05 || f.aiPhase === 'PURSUIT') && !skipHeavySkills,
       );
       f.yaw = this._yawRef.yaw;
-
-      // Dispatch horizontal-first Superman & high-speed traversal skills across distance bands
-      if (dist > 10 && f.movement.cooldowns[15] <= 0 && !f.movement.pursuitActive) {
-        this.movementEngine.executeMovementSkill(f.movement, 'hunter_pursuit', f.pos, this._yawRef, obstacles, tHint);
-      }
-      if (dist > 34 && f.movement.cooldowns[19] <= 0 && Math.random() < 0.34) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'GODSPEED_CHARGE', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 22 && f.movement.cooldowns[16] <= 0 && Math.random() < 0.36) {
+      if (dist > 120 && f.movement.cooldowns[18] <= 0) {
         this.movementEngine.executeMovementSkill(f.movement, 'world_travel', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 16 && f.movement.cooldowns[4] <= 0 && Math.random() < 0.34) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'FLASH_BLINK', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 12 && f.movement.cooldowns[0] <= 0 && f.movement.superSpeedTimer <= 0) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'SUPER_DASH', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 15 && f.movement.grounded && f.movement.cooldowns[2] <= 0 && Math.random() < 0.24) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'SKY_ROCKET', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 20 && f.movement.cooldowns[1] <= 0 && !f.movement.isFlying && Math.random() < 0.2) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'HYPER_FLIGHT', f.pos, this._yawRef, obstacles, tHint);
-        if (f.movement.isFlying) {
-          f.movement.flightBurstTimer = 4.6;
-        }
-      } else if (dist > 9 && f.movement.grounded && f.movement.cooldowns[3] <= 0 && Math.random() < 0.34) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'PHANTOM_LEAP', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 7 && f.movement.grounded && f.movement.cooldowns[5] <= 0 && Math.random() < 0.34) {
-        this.movementEngine.executeSupermanSkill(f.movement, 'TURBO_SLIDE', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 9 && f.movement.cooldowns[7] <= 0 && Math.random() < 0.26) {
-        this.movementEngine.executeMovementSkill(f.movement, 'grappling_hook', f.pos, this._yawRef, obstacles, tHint);
-      } else if (dist > 8 && f.movement.cooldowns[17] <= 0 && Math.random() < 0.28) {
+      } else if (dist > 80 && f.movement.grounded && f.movement.cooldowns[0] <= 0) {
+        this.movementEngine.executeMovementSkill(f.movement, 'super_speed', f.pos, this._yawRef, obstacles, tHint);
+      } else if (dist > 22 && f.movement.cooldowns[15] <= 0 && !f.movement.pursuitActive) {
+        this.movementEngine.executeMovementSkill(f.movement, 'hunter_pursuit', f.pos, this._yawRef, obstacles, tHint);
+      } else if (!skipHeavySkills && dist > 16 && f.movement.grounded && f.movement.cooldowns[10] <= 0 && Math.random() < 0.055) {
+        this.movementEngine.executeMovementSkill(f.movement, 'hyper_slide', f.pos, this._yawRef, obstacles, tHint);
+      } else if (!skipHeavySkills && dist > 18 && f.movement.grounded && f.movement.cooldowns[17] <= 0 && Math.random() < 0.04) {
         this.movementEngine.executeMovementSkill(f.movement, 'shadow_movement', f.pos, this._yawRef, obstacles, tHint);
+      } else if (!skipHeavySkills && dist > 8 && f.movement.grounded && f.movement.cooldowns[2] <= 0 && Math.random() < 0.055) {
+        this.movementEngine.executeMovementSkill(f.movement, 'super_jump', f.pos, this._yawRef, obstacles, tHint);
+      } else if (!skipHeavySkills && dist > 26 && f.movement.grounded && f.movement.cooldowns[1] <= 0 && Math.random() < 0.008) {
+        this.movementEngine.executeMovementSkill(f.movement, 'free_flight', f.pos, this._yawRef, obstacles, tHint);
+        if (f.movement.isFlying) {
+          f.movement.flightBurstTimer = 2.6;
+        }
+      } else if (!skipHeavySkills && dist > 30 && f.movement.cooldowns[14] <= 0 && Math.random() < 0.01) {
+        this.movementEngine.executeMovementSkill(f.movement, 'spiral_flight', f.pos, this._yawRef, obstacles, tHint);
+      }
+      if (
+        f.movement.isFlying &&
+        dist < 14.0 &&
+        aimPos.y - f.pos.y < 2.2 &&
+        f.movement.flightBurstTimer <= 0 &&
+        f.movement.spiralTimer <= 0
+      ) {
+        f.movement.isFlying = false;
       }
       f.yaw = this._yawRef.yaw;
     } else {
@@ -851,7 +1020,7 @@ export class AIController {
         moveZ: sz,
         hasInput: true,
         sprintHeld: dist > engageRange * 1.3,
-        ascendHeld: headElevation > 3.6 && dist > 4.5,
+        ascendHeld: aimPos.y - f.pos.y > 3.6 && dist > 4.5,
         descendHeld: false,
       };
     }
@@ -882,6 +1051,33 @@ export class AIController {
         moveInput.moveZ = mz / mLen;
         moveInput.hasInput = true;
       }
+    }
+
+    // Anti-stall watchdog: guarantee zero frozen fighters outside intentional 1-2s standoff pause
+    const horizSpeed = f.movement?.speedHoriz ?? 0;
+    if (horizSpeed < 0.8 && !f.combatMove && !f.pendingSkill) {
+      const stalled = (this._stallAccum.get(f) ?? 0) + dt;
+      this._stallAccum.set(f, stalled);
+      if (stalled > 0.55) {
+        this._stallAccum.set(f, 0);
+        const fwdLen = Math.max(0.01, dist);
+        const nx = dx / fwdLen;
+        const nz = dz / fwdLen;
+        f.movement.vx = nx * 20;
+        f.movement.vz = nz * 20;
+        if (moveInput) {
+          moveInput.moveX = nx;
+          moveInput.moveZ = nz;
+          moveInput.hasInput = true;
+          moveInput.sprintHeld = true;
+        }
+        if (this.movementEngine && f.movement.cooldowns[0] <= 0) {
+          this._yawRef.yaw = desiredYaw;
+          this.movementEngine.executeMovementSkill(f.movement, 'super_speed', f.pos, this._yawRef, obstacles);
+        }
+      }
+    } else {
+      this._stallAccum.set(f, 0);
     }
 
     f.animTimer += dt;

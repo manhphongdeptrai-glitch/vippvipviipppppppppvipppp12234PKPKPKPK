@@ -204,7 +204,7 @@ function build5000Characters(): CharacterDefinition[] {
       const orbitDir = i % 2 === 0 ? 1 : -1;
       const orbitSpeed = angleMode === 5 || angleMode === 1 ? orbitDir * 0.05 : 0;
 
-      const hpScaleMult = 520.0;
+      const hpScaleMult = 13_500_000;
       const voiceProfile: VoiceProfile =
         gender === 'Nữ' && clsDef.combatStyle !== 'juggernaut'
           ? 'female'
@@ -230,8 +230,8 @@ function build5000Characters(): CharacterDefinition[] {
       const skinColor = skinPool[(i + tIdx) % skinPool.length];
       const movArch = getMovementArchetypeForCharacter(clsDef.id, globalIndex);
 
-      const defaultEvolutionTier: EvolutionTier =
-        i === 0 ? 3 : i % 100 === 0 ? 4 : i % 25 === 0 ? 2 : 1;
+      const rankSpread: EvolutionTier[] = [1, 2, 3, 2, 4, 3, 5, 2, 6, 4, 3, 7, 2, 5, 3];
+      const defaultEvolutionTier: EvolutionTier = rankSpread[(globalIndex - 1) % rankSpread.length];
 
       list.push({
         id: `hero-${String(globalIndex).padStart(4, '0')}`,
@@ -247,7 +247,7 @@ function build5000Characters(): CharacterDefinition[] {
         preferredRange: clsDef.preferredRange,
         maxHp: Math.round(clsDef.baseHp * variance * hpScaleMult),
         maxMp: Math.round(clsDef.baseMp * variance * 1.65),
-        attackPower: Math.round(clsDef.baseAtk * 4.2 * (0.94 + (i % 9) * 0.032)),
+        attackPower: Math.round(clsDef.baseAtk * 720_000 * (0.94 + (i % 9) * 0.032)),
         defense: Math.round(clsDef.baseDef * variance * 1.4),
         moveSpeed: Number((clsDef.baseSpeed + ((i % 5) - 2) * 0.24).toFixed(2)),
         critChance: Number(Math.min(0.5, clsDef.baseCrit + (i % 5) * 0.02).toFixed(2)),
@@ -264,7 +264,7 @@ function build5000Characters(): CharacterDefinition[] {
         skinColor,
         signatureTag: `${clsDef.code}-${String(globalIndex).padStart(4, '0')}`,
         voiceProfile,
-        regenRate: Number((145 + clsDef.baseDef * 6.5).toFixed(1)),
+        regenRate: Math.round(2_400_000 + clsDef.baseDef * 68_000),
         bodyMorph,
         aiPersonality: CLASS_AI_PERSONALITY[clsDef.id],
         movementArchetypeId: movArch,

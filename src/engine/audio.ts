@@ -53,6 +53,14 @@ export class ProceduralAudio {
     this.director.previewSkillSignature(sig);
   }
 
+  public getAudioBankIndex() {
+    return this.director.getAudioBankIndex();
+  }
+
+  public previewLibraryAsset(assetId: string) {
+    return this.director.previewLibraryAsset(assetId);
+  }
+
   public playUiSfx(kind: UiAudioKind) {
     this.director.playUiSfx(kind);
   }

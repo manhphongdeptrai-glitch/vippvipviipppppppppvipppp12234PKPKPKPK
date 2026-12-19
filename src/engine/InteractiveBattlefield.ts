@@ -567,12 +567,14 @@ export class InteractiveBattlefield {
     for (let fIdx = 0; fIdx < fighters.length; fIdx++) {
       const f = fighters[fIdx];
       if (f.dead) continue;
+      if (Math.abs(f.pos.x) > 180 || Math.abs(f.pos.z) > 180) continue;
       const alt = f.pos.y - this.terrain.getHeightAt(f.pos.x, f.pos.z);
 
       for (let h = 0; h < this.hazards.length; h++) {
         const hz = this.hazards[h];
-        const d = Math.hypot(f.pos.x - hz.pos.x, f.pos.z - hz.pos.z);
-        if (d > hz.radius) continue;
+        const dx = f.pos.x - hz.pos.x;
+        const dz = f.pos.z - hz.pos.z;
+        if (dx * dx + dz * dz > hz.radius * hz.radius) continue;
         if (hz.kind === 'wind_updraft') {
           f.movement.vy = Math.max(f.movement.vy, hz.liftY);
           f.movement.grounded = false;
@@ -591,7 +593,9 @@ export class InteractiveBattlefield {
         for (let t = 0; t < this.traps.length; t++) {
           const tr = this.traps[t];
           if (tr.broken || tr.cooldown > 0) continue;
-          if (Math.hypot(f.pos.x - tr.pos.x, f.pos.z - tr.pos.z) <= tr.radius) {
+          const tdx = f.pos.x - tr.pos.x;
+          const tdz = f.pos.z - tr.pos.z;
+          if (tdx * tdx + tdz * tdz <= tr.radius * tr.radius) {
             tr.cooldown = 5.5;
             this.vfx.spawnShockwave(tr.pos.x, tr.pos.y + 0.1, tr.pos.z, tr.colorHex, 0.4, tr.radius * 1.9, 0.45);
             this.vfx.spawnBurst(tr.pos.x, tr.pos.y + 0.9, tr.pos.z, tr.colorHex, 14, 8, 0.9);

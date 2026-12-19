@@ -434,7 +434,7 @@ export function createBossRig(
       );
       segGeo.rotateX(Math.PI / 2);
       const segMesh = new THREE.Mesh(segGeo, s % 2 === 0 ? primaryMat : secondaryMat);
-      segMesh.castShadow = true;
+      if (s === 0) segMesh.castShadow = true;
       segGrp.add(segMesh);
 
       // Lateral rib plates
@@ -612,7 +612,6 @@ export function createBossRig(
     abdomenGeo.rotateX(Math.PI * 0.44);
     const abdomen = new THREE.Mesh(abdomenGeo, secondaryMat);
     abdomen.position.set(0, torsoY + 0.45, -1.45);
-    abdomen.castShadow = true;
     bodyGroup.add(abdomen);
 
     const core = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.48, 1)), coreMat);
@@ -762,7 +761,6 @@ export function createBossRig(
     const armL = new THREE.Group();
     armL.position.set(-1.35 * tx, torsoY + 0.48 * ty, 0);
     const uArmL = new THREE.Mesh(upperArmGeo, primaryMat);
-    uArmL.castShadow = true;
     armL.add(uArmL);
     const elbowL = new THREE.Group();
     elbowL.position.set(0, -0.82 * ly, 0);
@@ -779,7 +777,6 @@ export function createBossRig(
     weaponPivot = new THREE.Group();
     weaponPivot.position.set(1.35 * tx, torsoY + 0.48 * ty, 0);
     const uArmR = new THREE.Mesh(upperArmGeo, primaryMat);
-    uArmR.castShadow = true;
     weaponPivot.add(uArmR);
     const elbowR = new THREE.Group();
     elbowR.position.set(0, -0.82 * ly, 0);
@@ -928,7 +925,6 @@ export function createBossRig(
     craniumGeo.rotateX(Math.PI * 0.46);
     const cranium = new THREE.Mesh(craniumGeo, primaryMat);
     cranium.position.set(0, 0.14, 0.08);
-    cranium.castShadow = true;
     headGrp.add(cranium);
 
     // Snout / Brow ridge
@@ -1086,7 +1082,6 @@ export function createBossRig(
         ),
         secondaryMat,
       );
-      spar.castShadow = true;
       wingGrp.add(spar);
 
       // Secondary finger struts
@@ -1150,7 +1145,6 @@ export function createBossRig(
         ),
       );
       const tailMesh = new THREE.Mesh(tailGeo, t % 2 === 0 ? primaryMat : coreMat);
-      tailMesh.castShadow = true;
       tPivot.add(tailMesh);
       bodyGroup.add(tPivot);
       tails.push(tPivot);
@@ -1391,13 +1385,23 @@ export function createBossRig(
 
   const headHeightLocal = headBaseY + 0.3;
   const getHeadWorldPos = (out: THREE.Vector3): THREE.Vector3 => {
+    const sx = root.scale.x;
+    const sy = root.scale.y;
+    const sz = root.scale.z;
     if (heads.length > 0) {
-      root.updateMatrixWorld(true);
-      heads[0].getWorldPosition(out);
-      out.y += 0.35 * root.scale.y;
-      return out;
+      const h0 = heads[0].position;
+      const lx = (bodyGroup.position.x + h0.x) * sx;
+      const ly = (bodyGroup.position.y + h0.y + 0.35) * sy;
+      const lz = (bodyGroup.position.z + h0.z) * sz;
+      const cy = Math.cos(root.rotation.y);
+      const syRot = Math.sin(root.rotation.y);
+      return out.set(
+        root.position.x + lx * cy + lz * syRot,
+        root.position.y + ly,
+        root.position.z - lx * syRot + lz * cy,
+      );
     }
-    return out.copy(root.position).setY(root.position.y + headHeightLocal * root.scale.y);
+    return out.copy(root.position).setY(root.position.y + headHeightLocal * sy);
   };
 
   const getHitboxesWorld = (out?: BossWorldHitboxes): BossWorldHitboxes => {

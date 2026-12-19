@@ -11,6 +11,7 @@ import {
   MovementSkillDefinition,
 } from './MovementCore';
 import { TerrainSystem, WATER_LEVEL } from './terrain';
+import { SpatialEntry, SpatialHashGrid } from './SpatialHashGrid';
 import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
 import { VfxSystem } from './vfx';
 
@@ -164,12 +165,18 @@ export class MovementEngine {
   private readonly _tmpPos = new THREE.Vector3();
   private readonly _tmpTo = new THREE.Vector3();
   private readonly _prevTargetPos = new Map<string, { x: number; y: number; z: number }>();
+  private readonly _obsQueryOut: SpatialEntry<SolidObstacle>[] = [];
+  private obstacleGrid: SpatialHashGrid<SolidObstacle> | null = null;
 
   constructor(
     private readonly terrain: TerrainSystem,
     private readonly vfx: VfxSystem,
     private readonly hooks: MovementHooks = {},
   ) {}
+
+  public setObstacleGrid(grid: SpatialHashGrid<SolidObstacle> | null) {
+    this.obstacleGrid = grid;
+  }
 
   public createState(archetypeId: MovementArchetypeId): FighterMovementState {
     const profile = getArchetypeProfile(archetypeId);
@@ -335,7 +342,11 @@ export class MovementEngine {
       const dx = targetHint.pos.x - pos.x;
       const dz = targetHint.pos.z - pos.z;
       if (dx * dx + dz * dz > 0.04) {
-        yawRef.yaw = Math.atan2(dx, dz);
+        const tYaw = Math.atan2(dx, dz);
+        let dYaw = tYaw - yawRef.yaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        yawRef.yaw += dYaw * 0.3;
       }
     }
 
@@ -344,30 +355,29 @@ export class MovementEngine {
 
     switch (skill.behavior) {
       case 'speed_burst': {
-        state.superSpeedTimer = Math.max(state.superSpeedTimer, skill.duration * 1.15);
-        const burst = Math.max(42, skill.impulseForward * 1.85);
-        state.vx += dirX * burst;
-        state.vz += dirZ * burst;
-        state.activeAnimOverride = 'super_sprint';
-        state.activeAnimOverrideTimer = 0.48;
-        this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, skill.vfxColorHex);
-        this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, skill.vfxColorHex, 0.4, 6.2, 0.38);
-        this.vfx.spawnBurst(pos.x, pos.y + 0.8, pos.z, skill.vfxColorHex, 16, 10.5, 0.85);
+        state.superSpeedTimer = Math.max(state.superSpeedTimer, skill.duration);
+        state.vx += dirX * skill.impulseForward;
+        state.vz += dirZ * skill.impulseForward;
+        this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, skill.vfxColorHex, 0.4, 4.8, 0.36);
+        this.vfx.spawnBurst(pos.x, pos.y + 0.8, pos.z, skill.vfxColorHex, 14, 7.5, 0.8);
         break;
       }
       case 'flight_toggle': {
         state.isFlying = !state.isFlying;
-        state.flightBurstTimer = state.isFlying ? 6.0 : 0;
-        state.spiralTimer = 0;
+        state.flightBurstTimer = 0;
         if (state.isFlying) {
           state.grounded = false;
-          state.vy = Math.max(state.vy, 11.5);
-          state.vx += dirX * 38;
-          state.vz += dirZ * 38;
-          state.activeAnimOverride = 'fly';
-          state.activeAnimOverrideTimer = 0.55;
-          this.vfx.spawnMagicCircle(pos.x, pos.y, pos.z, skill.vfxColorHex, 3.8, 0.65);
-          this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, skill.vfxColorHex, 0.3, 5.4, 0.38);
+          state.vy = Math.max(state.vy, skill.impulseUp * 1.28);
+          state.vx += dirX * 10;
+          state.vz += dirZ * 10;
+          state.spiralTimer = Math.max(state.spiralTimer, 0.72);
+          state.spiralRadius = Math.max(state.spiralRadius, 2.8);
+          state.spiralRpm = 0.75;
+          state.activeAnimOverride = 'spiral_flight';
+          state.activeAnimOverrideTimer = 0.72;
+          this.vfx.spawnMagicCircle(pos.x, pos.y, pos.z, skill.vfxColorHex, 3.6, 0.75);
+          this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, skill.vfxColorHex, 0.3, 4.5, 0.4);
+          this.vfx.spawnVortex(pos.x, pos.y, pos.z, skill.vfxColorHex, 2.6, 7.5, 0.7);
         } else {
           state.activeAnimOverride = 'landing';
           state.activeAnimOverrideTimer = 0.28;
@@ -378,15 +388,12 @@ export class MovementEngine {
         state.isFlying = false;
         state.flightBurstTimer = 0;
         state.grounded = false;
-        state.vy = Math.max(19.5, Math.min(24.5, skill.impulseUp * 1.12));
-        const fwdJump = Math.max(40, skill.impulseForward * 2.25);
-        state.vx += dirX * fwdJump;
-        state.vz += dirZ * fwdJump;
+        state.vy = skill.impulseUp;
+        state.vx += dirX * skill.impulseForward;
+        state.vz += dirZ * skill.impulseForward;
         state.jumpCount = 1;
-        state.activeAnimOverride = 'takeoff';
-        state.activeAnimOverrideTimer = 0.46;
-        this.vfx.spawnShockwave(pos.x, pos.y + 0.08, pos.z, skill.vfxColorHex, 0.5, 6.8, 0.44);
-        this.vfx.spawnDebrisDust(pos.x, pos.y, pos.z, 3.6, 10);
+        this.vfx.spawnShockwave(pos.x, pos.y + 0.08, pos.z, skill.vfxColorHex, 0.5, 5.4, 0.42);
+        this.vfx.spawnDebrisDust(pos.x, pos.y, pos.z, 3.2, 8);
         break;
       }
       case 'multi_jump': {
@@ -394,10 +401,9 @@ export class MovementEngine {
           state.grounded = false;
           state.isFlying = false;
           state.jumpCount = Math.min(state.profile.maxJumps, state.jumpCount + 1);
-          state.vy = Math.min(18.5, skill.impulseUp * (0.88 + state.jumpCount * 0.05));
-          const fwdMulti = Math.max(24, skill.impulseForward * 1.45);
-          state.vx += dirX * fwdMulti;
-          state.vz += dirZ * fwdMulti;
+          state.vy = skill.impulseUp * (0.94 + state.jumpCount * 0.06);
+          state.vx += dirX * skill.impulseForward;
+          state.vz += dirZ * skill.impulseForward;
           state.activeAnimOverride = state.jumpCount >= 3 ? 'triple_jump' : 'double_jump';
           state.activeAnimOverrideTimer = 0.48;
           this.vfx.spawnShockwave(pos.x, pos.y + 0.1, pos.z, skill.vfxColorHex, 0.3, 3.2, 0.32);
@@ -408,84 +414,55 @@ export class MovementEngine {
       case 'parkour_vault': {
         state.parkourTimer = skill.duration;
         state.grounded = false;
-        state.vy = Math.max(13.5, Math.min(18.0, skill.impulseUp * 1.05));
-        const fwdVault = Math.max(36, skill.impulseForward * 2.0);
-        state.vx += dirX * fwdVault;
-        state.vz += dirZ * fwdVault;
+        state.vy = skill.impulseUp;
+        state.vx += dirX * skill.impulseForward;
+        state.vz += dirZ * skill.impulseForward;
         this.vfx.spawnBurst(pos.x, pos.y + 0.7, pos.z, skill.vfxColorHex, 10, 6.2, 0.7);
         break;
       }
       case 'teleport': {
-        // FLASH BLINK: Safe phased vector blink up to 32m (stops cleanly before solid obstacles)
+        // Continuous high-speed winged blitz dash (NO Xuyên Không / NO instant warp)
         let dashDirX = dirX;
         let dashDirZ = dirZ;
-        let blinkDist = Math.min(32, Math.max(18, skill.range * 0.9));
-        if (targetHint) {
+        if (targetHint && Math.hypot(targetHint.pos.x - pos.x, targetHint.pos.z - pos.z) <= skill.range * 1.45) {
           const tDirX = targetHint.pos.x - pos.x;
           const tDirZ = targetHint.pos.z - pos.z;
-          const distToTarget = Math.hypot(tDirX, tDirZ);
-          if (distToTarget > 3.5 && distToTarget <= skill.range * 1.75) {
-            dashDirX = tDirX / distToTarget;
-            dashDirZ = tDirZ / distToTarget;
-            yawRef.yaw = Math.atan2(dashDirX, dashDirZ);
-            blinkDist = Math.min(blinkDist, Math.max(4, distToTarget - targetHint.radius - 2.2));
-          }
+          const tLen = Math.max(0.1, Math.hypot(tDirX, tDirZ));
+          dashDirX = tDirX / tLen;
+          dashDirZ = tDirZ / tLen;
+          const tYaw = Math.atan2(dashDirX, dashDirZ);
+          let dYaw = tYaw - yawRef.yaw;
+          while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+          while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+          yawRef.yaw += dYaw * 0.3;
         }
-        const origX = pos.x;
-        const origY = pos.y;
-        const origZ = pos.z;
-        // Ray-march 6 steps so Flash Blink never clips inside solid towers/walls
-        let safeStep = 0;
-        for (let s = 1; s <= 6; s++) {
-          const testX = origX + dashDirX * ((blinkDist * s) / 6);
-          const testZ = origZ + dashDirZ * ((blinkDist * s) / 6);
-          let blocked = false;
-          for (let oi = 0; oi < obstacles.length; oi++) {
-            const ob = obstacles[oi];
-            const obTop = this.terrain.getHeightAt(ob.x, ob.z) + ob.height;
-            if (origY < obTop - 0.5 && Math.hypot(testX - ob.x, testZ - ob.z) < ob.radius + 1.0) {
-              blocked = true;
-              break;
-            }
-          }
-          if (blocked) break;
-          safeStep = s;
-        }
-        const actualDist = (blinkDist * safeStep) / 6;
-        pos.x = origX + dashDirX * actualDist;
-        pos.z = origZ + dashDirZ * actualDist;
-        const groundAtDest = this.terrain.getHeightAt(pos.x, pos.z);
-        if (pos.y < groundAtDest) pos.y = groundAtDest + 0.1;
-
-        state.superSpeedTimer = Math.max(state.superSpeedTimer, 1.4);
-        const burstSpd = Math.max(54, skill.impulseForward * 1.65);
+        state.superSpeedTimer = Math.max(state.superSpeedTimer, 0.85);
+        state.flightBurstTimer = Math.max(state.flightBurstTimer, 0.65);
+        const burstSpd = Math.max(38, skill.impulseForward * 1.15);
         state.vx = dashDirX * burstSpd;
         state.vz = dashDirZ * burstSpd;
-        state.vy = Math.max(state.vy, 4.5);
-        state.activeAnimOverride = 'teleport';
-        state.activeAnimOverrideTimer = 0.34;
-        this.vfx.spawnAfterimage(origX, origY, origZ, yawRef.yaw, skill.vfxColorHex);
+        state.vy = Math.max(state.vy, 5.2);
+        this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, skill.vfxColorHex);
         this.vfx.spawnBeamStreak(
-          origX,
-          origY + 1.1,
-          origZ,
           pos.x,
-          pos.y + 1.2,
+          pos.y + 1.1,
           pos.z,
+          pos.x + dashDirX * 16,
+          pos.y + 1.3,
+          pos.z + dashDirZ * 16,
           skill.vfxColorHex,
-          1.45,
-          0.34,
+          1.35,
+          0.3,
         );
-        this.vfx.spawnShockwave(pos.x, pos.y + 0.15, pos.z, skill.vfxColorHex, 0.35, 4.8, 0.38);
+        this.vfx.spawnShockwave(pos.x, pos.y + 0.15, pos.z, skill.vfxColorHex, 0.35, 4.4, 0.36);
         break;
       }
       case 'slide': {
-        state.slideTimer = skill.duration * 1.15;
-        const slideImpulse = Math.max(state.profile.slideSpeed * 1.28, skill.impulseForward * 1.55, 38);
-        state.vx = dirX * slideImpulse;
-        state.vz = dirZ * slideImpulse;
+        state.slideTimer = skill.duration;
+        state.vx = dirX * Math.max(state.profile.slideSpeed, skill.impulseForward);
+        state.vz = dirZ * Math.max(state.profile.slideSpeed, skill.impulseForward);
         this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, skill.vfxColorHex);
-        this.vfx.spawnDebrisDust(pos.x, pos.y, pos.z, 2.8, 8);
+        this.vfx.spawnDebrisDust(pos.x, pos.y, pos.z, 2.6, 6);
         break;
       }
       case 'aerial_spin': {
@@ -516,19 +493,41 @@ export class MovementEngine {
             bestScore = 1000;
           }
         }
-        for (let i = 0; i < obstacles.length; i++) {
-          const ob = obstacles[i];
-          const dx = ob.x - pos.x;
-          const dz = ob.z - pos.z;
-          const d = Math.hypot(dx, dz);
-          if (d < 5 || d > skill.range || ob.height < 3.0) continue;
-          const align = (dx * fwdX + dz * fwdZ) / d;
-          const score = align * 40 + ob.height * 2 - d * 0.35;
-          if (score > bestScore) {
-            bestScore = score;
-            gx = ob.x;
-            gz = ob.z;
-            gy = this.terrain.getHeightAt(ob.x, ob.z) + ob.height * 0.85;
+        if (this.obstacleGrid) {
+          this.obstacleGrid.queryRadius(pos.x, pos.z, skill.range, this._obsQueryOut);
+          for (let i = 0; i < this._obsQueryOut.length; i++) {
+            const ob = this._obsQueryOut[i].item;
+            const dx = ob.x - pos.x;
+            const dz = ob.z - pos.z;
+            const d = Math.hypot(dx, dz);
+            if (d < 5 || d > skill.range || ob.height < 3.0) continue;
+            const align = (dx * fwdX + dz * fwdZ) / d;
+            const score = align * 40 + ob.height * 2 - d * 0.35;
+            if (score > bestScore) {
+              bestScore = score;
+              gx = ob.x;
+              gz = ob.z;
+              const obTop = ob.topY ?? (ob.topY = this.terrain.getHeightAt(ob.x, ob.z) + ob.height);
+              gy = obTop - ob.height * 0.15;
+            }
+          }
+        } else {
+          for (let i = 0; i < obstacles.length; i++) {
+            const ob = obstacles[i];
+            const dx = ob.x - pos.x;
+            const dz = ob.z - pos.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < 25 || dSq > skill.range * skill.range || ob.height < 3.0) continue;
+            const d = Math.sqrt(dSq);
+            const align = (dx * fwdX + dz * fwdZ) / d;
+            const score = align * 40 + ob.height * 2 - d * 0.35;
+            if (score > bestScore) {
+              bestScore = score;
+              gx = ob.x;
+              gz = ob.z;
+              const obTop = ob.topY ?? (ob.topY = this.terrain.getHeightAt(ob.x, ob.z) + ob.height);
+              gy = obTop - ob.height * 0.15;
+            }
           }
         }
         state.grappleActive = true;
@@ -541,22 +540,21 @@ export class MovementEngine {
         break;
       }
       case 'lightning_dash': {
-        state.superSpeedTimer = Math.max(state.superSpeedTimer, 1.8);
-        const dashSpd = Math.max(46, skill.impulseForward * 1.85);
-        state.vx = dirX * dashSpd;
-        state.vz = dirZ * dashSpd;
-        state.vy = Math.max(state.vy, 4.2);
+        state.superSpeedTimer = Math.max(state.superSpeedTimer, 1.4);
+        state.vx = dirX * skill.impulseForward * 1.45;
+        state.vz = dirZ * skill.impulseForward * 1.45;
+        state.vy = Math.max(state.vy, 3.2);
         this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, skill.vfxColorHex);
         this.vfx.spawnBeamStreak(
           pos.x,
           pos.y + 1.1,
           pos.z,
-          pos.x + dirX * 18,
+          pos.x + dirX * 14,
           pos.y + 1.2,
-          pos.z + dirZ * 18,
+          pos.z + dirZ * 14,
           skill.vfxColorHex,
-          1.5,
-          0.34,
+          1.4,
+          0.32,
         );
         this.vfx.spawnLightningBolt(pos.x + dirX * 4, pos.y, pos.z + dirZ * 4, skill.vfxColorHex);
         break;
@@ -588,9 +586,9 @@ export class MovementEngine {
         state.isFlying = true;
         state.hoverTimer = skill.duration;
         state.grounded = false;
-        state.vy = Math.max(1.2, Math.min(6.0, state.vy * 0.4));
-        state.vx += dirX * 14;
-        state.vz += dirZ * 14;
+        state.vy = Math.max(2.5, skill.impulseUp);
+        state.vx *= 0.35;
+        state.vz *= 0.35;
         this.vfx.spawnMagicCircle(pos.x, pos.y - 0.1, pos.z, skill.vfxColorHex, 2.8, 0.9);
         break;
       }
@@ -604,17 +602,16 @@ export class MovementEngine {
       }
       case 'spiral_flight': {
         state.isFlying = true;
-        state.flightBurstTimer = Math.max(state.flightBurstTimer, Math.min(3.5, skill.duration * 0.7));
+        state.flightBurstTimer = Math.max(state.flightBurstTimer, Math.min(3.2, skill.duration * 0.7));
         state.grounded = false;
-        state.spiralTimer = Math.min(2.0, skill.duration * 0.5);
-        state.spiralRadius = Math.min(2.4, skill.spiralRadius || 2.2);
-        state.spiralRpm = 0;
-        state.vy = Math.max(state.vy, 7.5);
-        const fwdSpiral = Math.max(38, skill.impulseForward * 1.9);
-        state.vx += dirX * fwdSpiral;
-        state.vz += dirZ * fwdSpiral;
-        state.activeAnimOverride = 'fly';
-        state.activeAnimOverrideTimer = Math.min(1.2, skill.duration * 0.4);
+        state.spiralTimer = Math.min(2.6, skill.duration * 0.65);
+        state.spiralRadius = Math.min(3.6, skill.spiralRadius || 3.2);
+        state.spiralRpm = Math.min(0.85, (skill.spiralRpm || 1.6) * 0.45);
+        state.vy = Math.max(state.vy, skill.impulseUp * 1.1);
+        state.vx += dirX * skill.impulseForward;
+        state.vz += dirZ * skill.impulseForward;
+        state.activeAnimOverride = 'spiral_flight';
+        state.activeAnimOverrideTimer = Math.min(1.6, skill.duration * 0.5);
         this.vfx.spawnVortex(pos.x, pos.y, pos.z, skill.vfxColorHex, state.spiralRadius, 12, 1.0);
         break;
       }
@@ -642,6 +639,7 @@ export class MovementEngine {
         break;
       }
       case 'shadow_step': {
+        // Continuous physical shadow-sprint flank lunge (no Xuyên Không / no anchor snap-back)
         state.superSpeedTimer = Math.max(state.superSpeedTimer, 1.1);
         for (let c = 0; c < Math.max(2, skill.cloneCount); c++) {
           const ang = yawRef.yaw + (c - 1) * 0.6;
@@ -678,13 +676,19 @@ export class MovementEngine {
         state.superSpeedTimer = Math.max(state.superSpeedTimer, skill.duration);
         state.waterRunTimer = Math.max(state.waterRunTimer, skill.duration);
         state.wallRunTimer = Math.max(state.wallRunTimer, skill.duration);
-        state.isFlying = true;
-        state.flightBurstTimer = Math.max(state.flightBurstTimer, 4.5);
-        state.grounded = false;
-        state.vy = Math.max(state.vy, Math.max(18, skill.impulseUp * 1.4));
-        state.vx += dirX * 32;
-        state.vz += dirZ * 32;
-        this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, skill.vfxColorHex);
+        const gy = this.terrain.getHeightAt(pos.x, pos.z);
+        if (pos.y > gy + 2.2) {
+          state.isFlying = true;
+          state.flightBurstTimer = Math.max(state.flightBurstTimer, 2.4);
+          state.grounded = false;
+          state.vy = Math.max(state.vy, Math.min(skill.impulseUp, 9.5));
+        } else {
+          // Keep God Speed grounded by default so heroes blaze across land and water
+          state.isFlying = false;
+          state.flightBurstTimer = 0;
+          state.vx += dirX * 14;
+          state.vz += dirZ * 14;
+        }
         this.vfx.spawnElementalPillar(pos.x, pos.y, pos.z, skill.vfxColorHex, 2.2, 18, 0.9);
         this.vfx.spawnEnergyDome(pos.x, pos.y, pos.z, skill.vfxColorHex, 7.2, 0.75);
         this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, skill.vfxColorHex, 0.5, 8.0, 0.52);
@@ -717,6 +721,32 @@ export class MovementEngine {
       state.activeSkillName = spec.nameVi;
     }
     return res;
+  }
+
+  /** Explicitly engage aerial flight without accidentally toggling it off mid-air */
+  public engageFlight(
+    state: FighterMovementState,
+    pos: THREE.Vector3,
+    yawRef: { yaw: number },
+    durationSec = 4.5,
+  ): void {
+    const wasFlying = state.isFlying;
+    state.isFlying = true;
+    state.flightBurstTimer = Math.max(state.flightBurstTimer, durationSec);
+    state.grounded = false;
+    state.spiralTimer = 0;
+    const dirX = Math.sin(yawRef.yaw);
+    const dirZ = Math.cos(yawRef.yaw);
+    if (!wasFlying) {
+      state.vy = Math.max(state.vy, 11.5);
+      state.vx += dirX * 22;
+      state.vz += dirZ * 22;
+      state.activeAnimOverride = 'fly';
+      state.activeAnimOverrideTimer = 0.45;
+      this.vfx.spawnShockwave(pos.x, pos.y + 0.2, pos.z, state.profile.accentColorHex, 0.3, 4.2, 0.34);
+    } else if (state.vy < 4.5) {
+      state.vy = 6.5;
+    }
   }
 
   /**
@@ -763,23 +793,58 @@ export class MovementEngine {
     aimX /= aimLen;
     aimZ /= aimLen;
 
-    // Direct smooth intercept without aimless mid-air circling/swoop wobble
-    // Obstacle Avoidance Steering Feelers (left & right avoidance)
+    // Smooth curved flight swoop when distant, steady approach when running on ground
+    if (state.isFlying && dist > 16) {
+      state.pursuitOrbitAngle += dt * 0.75;
+      const swoop = Math.sin(state.pursuitOrbitAngle) * Math.min(0.18, (dist - 16) * 0.004);
+      const rx = -aimZ;
+      const rz = aimX;
+      aimX += rx * swoop;
+      aimZ += rz * swoop;
+      const nl = Math.max(0.01, Math.hypot(aimX, aimZ));
+      aimX /= nl;
+      aimZ /= nl;
+    }
+
+    // Obstacle Avoidance Steering Feelers (O(1) SpatialHashGrid query)
     let obstacleAhead = false;
-    for (let i = 0; i < obstacles.length; i++) {
-      const ob = obstacles[i];
-      const ox = ob.x - pos.x;
-      const oz = ob.z - pos.z;
-      const d = Math.hypot(ox, oz);
-      const safeR = ob.radius + 3.2;
-      if (d < safeR + 4.5 && d > 0.1) {
-        const dotFwd = (ox / d) * aimX + (oz / d) * aimZ;
-        if (dotFwd > 0.45) {
-          obstacleAhead = true;
-          const cross = aimX * (oz / d) - aimZ * (ox / d);
-          const pushSign = cross >= 0 ? -1 : 1;
-          aimX += -aimZ * pushSign * 0.65;
-          aimZ += aimX * pushSign * 0.65;
+    if (this.obstacleGrid) {
+      this.obstacleGrid.queryRadius(pos.x, pos.z, 9.5, this._obsQueryOut);
+      for (let i = 0; i < this._obsQueryOut.length; i++) {
+        const ob = this._obsQueryOut[i].item;
+        const ox = ob.x - pos.x;
+        const oz = ob.z - pos.z;
+        const safeR = ob.radius + 7.7;
+        const dSq = ox * ox + oz * oz;
+        if (dSq < safeR * safeR && dSq > 0.01) {
+          const d = Math.sqrt(dSq);
+          const dotFwd = (ox / d) * aimX + (oz / d) * aimZ;
+          if (dotFwd > 0.45) {
+            obstacleAhead = true;
+            const cross = aimX * (oz / d) - aimZ * (ox / d);
+            const pushSign = cross >= 0 ? -1 : 1;
+            aimX += -aimZ * pushSign * 0.85;
+            aimZ += aimX * pushSign * 0.85;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < obstacles.length; i++) {
+        const ob = obstacles[i];
+        const ox = ob.x - pos.x;
+        const oz = ob.z - pos.z;
+        const safeR = ob.radius + 7.7;
+        const dSq = ox * ox + oz * oz;
+        if (dSq < safeR * safeR && dSq > 0.01) {
+          const d = Math.sqrt(dSq);
+          const dotFwd = (ox / d) * aimX + (oz / d) * aimZ;
+          if (dotFwd > 0.45) {
+            obstacleAhead = true;
+            const cross = aimX * (oz / d) - aimZ * (ox / d);
+            const pushSign = cross >= 0 ? -1 : 1;
+            aimX += -aimZ * pushSign * 0.85;
+            aimZ += aimX * pushSign * 0.85;
+          }
         }
       }
     }
@@ -787,68 +852,122 @@ export class MovementEngine {
     aimX /= finalLen;
     aimZ /= finalLen;
 
-    // Purposeful High-Speed Ground Running + Forward Bounding Leaps + Steady Altitude Flight
+    // Dynamic Mode Switching: ground-first running + full 20-technique acrobatics & timed aerial chases
     let ascend = false;
     let descend = false;
+    const terrainHere = this.terrain.getHeightAt(pos.x, pos.z);
+    const overWater = terrainHere <= WATER_LEVEL + 0.35;
 
-    if (dyRaw > 5.5 && dist > 6) {
-      if (!state.isFlying && state.grounded && dist > 14 && state.cooldowns[2] <= 0) {
-        state.pursuitModeLabel = 'Siêu Nhảy Áp Sát';
+    if (dyRaw > 3.6) {
+      if (!state.isFlying && state.grounded && state.cooldowns[2] <= 0) {
+        state.pursuitModeLabel = 'Siêu Nhảy Vượt Cao';
         this.executeMovementSkill(state, 'super_jump', pos, yawRef, obstacles, target);
-      } else if (allowAutoSkills && dyRaw > 9.0 && !state.isFlying && state.cooldowns[16] <= 0) {
+      } else if (!state.isFlying && !state.grounded && state.jumpCount < state.profile.maxJumps && state.vy < 2.5) {
+        state.pursuitModeLabel = 'Nhảy Tầng Không Trung';
+        this.executeMovementSkill(state, 'multi_jump', pos, yawRef, obstacles, target);
+      } else if (allowAutoSkills && dyRaw > 8.0 && !state.isFlying && state.cooldowns[16] <= 0) {
         state.pursuitModeLabel = 'Đuổi Trên Không';
         ascend = true;
         this.executeMovementSkill(state, 'aerial_chase', pos, yawRef, obstacles, target);
+      } else if (allowAutoSkills && !state.isFlying && state.cooldowns[7] <= 0 && dist < 46 && dyRaw > 6.0) {
+        state.pursuitModeLabel = 'Móc Kéo Vượt Không';
+        this.executeMovementSkill(state, 'grappling_hook', pos, yawRef, obstacles, target);
       } else if (state.isFlying) {
         ascend = true;
         state.pursuitModeLabel = 'Đuổi Trên Không';
       }
-    } else if (dyRaw < -10.5 && state.isFlying && dist < 14) {
-      descend = true;
-      state.pursuitModeLabel = 'Hạ Cánh Áp Sát';
+    } else if (dyRaw < -3.0 && state.isFlying) {
+      if (allowAutoSkills && state.cooldowns[13] <= 0 && dist < 24 && pos.y - terrainHere > 8) {
+        state.pursuitModeLabel = 'Thiên Thạch Giáng Bổ Nhào';
+        this.executeMovementSkill(state, 'meteor_drop', pos, yawRef, obstacles, target);
+      } else {
+        descend = true;
+        state.pursuitModeLabel = 'Hạ Cánh Áp Sát';
+      }
+    } else if (overWater && state.grounded && allowAutoSkills && state.cooldowns[5] <= 0) {
+      state.pursuitModeLabel = 'Đạp Sóng Lướt Nước';
+      this.executeMovementSkill(state, 'water_run', pos, yawRef, obstacles, target);
     } else if (obstacleAhead && state.grounded && allowAutoSkills) {
       state.pursuitModeLabel = 'Parkour Vượt Cản';
       if (state.cooldowns[3] <= 0) {
-        this.executeMovementSkill(state, 'parkour_vault', pos, yawRef, obstacles, target);
+        this.executeMovementSkill(state, 'parkour_master', pos, yawRef, obstacles, target);
       } else if (state.cooldowns[9] <= 0) {
         this.executeMovementSkill(state, 'wall_run', pos, yawRef, obstacles, target);
       }
     } else if (dist > ENGINE_TUNING_100.pursuitWorldTravelDist && allowAutoSkills) {
-      if (state.cooldowns[0] <= 0) {
+      const roll = Math.random();
+      if (state.grounded && state.cooldowns[0] <= 0 && roll < 0.42) {
         state.pursuitModeLabel = 'Chạy Siêu Tốc Truy Đuổi';
         this.executeMovementSkill(state, 'super_speed', pos, yawRef, obstacles, target);
-      } else if (state.cooldowns[18] <= 0 && Math.random() < 0.45) {
-        state.pursuitModeLabel = 'Du Hành Truy Sát';
-        this.executeMovementSkill(state, 'world_travel', pos, yawRef, obstacles, target);
-      } else if (state.cooldowns[2] <= 0 && state.grounded) {
+      } else if (state.grounded && state.cooldowns[10] <= 0 && roll < 0.62) {
+        state.pursuitModeLabel = 'Trượt Phản Lực Truy Đuổi';
+        this.executeMovementSkill(state, 'hyper_slide', pos, yawRef, obstacles, target);
+      } else if (state.grounded && state.cooldowns[17] <= 0 && roll < 0.78) {
+        state.pursuitModeLabel = 'Ảnh Bộ Truy Sát';
+        this.executeMovementSkill(state, 'shadow_movement', pos, yawRef, obstacles, target);
+      } else if (state.grounded && state.cooldowns[2] <= 0 && roll < 0.88) {
         state.pursuitModeLabel = 'Phi Nhảy Đường Dài';
         this.executeMovementSkill(state, 'super_jump', pos, yawRef, obstacles, target);
-      } else if (state.cooldowns[3] <= 0 && state.grounded) {
-        state.pursuitModeLabel = 'Vượt Địa Hình';
-        this.executeMovementSkill(state, 'parkour_vault', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[19] <= 0 && roll < 0.94) {
+        state.pursuitModeLabel = 'Đột Phá Thần Hành';
+        this.executeMovementSkill(state, 'god_movement', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[18] <= 0) {
+        state.pursuitModeLabel = 'Du Hành Truy Sát';
+        this.executeMovementSkill(state, 'world_travel', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[14] <= 0) {
+        state.pursuitModeLabel = 'Bay Xoắn Áp Sát';
+        this.executeMovementSkill(state, 'spiral_flight', pos, yawRef, obstacles, target);
       }
     } else if (dist > ENGINE_TUNING_100.pursuitTeleportDist && allowAutoSkills) {
-      if (state.cooldowns[0] <= 0) {
+      const roll = Math.random();
+      if (state.grounded && state.cooldowns[0] <= 0 && roll < 0.42) {
         state.pursuitModeLabel = 'Siêu Tốc Truy Đuổi';
         this.executeMovementSkill(state, 'super_speed', pos, yawRef, obstacles, target);
-      } else if (state.cooldowns[4] <= 0 && Math.random() < 0.45) {
-        state.pursuitModeLabel = 'Lướt Cánh Truy Kích';
-        this.executeMovementSkill(state, 'teleport_dash', pos, yawRef, obstacles, target);
-      } else if (state.cooldowns[2] <= 0 && state.grounded) {
+      } else if (state.grounded && state.cooldowns[10] <= 0 && roll < 0.62) {
+        state.pursuitModeLabel = 'Trượt Tốc Độ Cao';
+        this.executeMovementSkill(state, 'hyper_slide', pos, yawRef, obstacles, target);
+      } else if (state.grounded && state.cooldowns[2] <= 0 && roll < 0.78) {
         state.pursuitModeLabel = 'Bật Nhảy Áp Sát';
         this.executeMovementSkill(state, 'super_jump', pos, yawRef, obstacles, target);
-      } else if (state.cooldowns[16] <= 0 && dyRaw > 4.0 && Math.random() < 0.25) {
+      } else if (state.cooldowns[4] <= 0 && roll < 0.88) {
+        state.pursuitModeLabel = 'Lướt Cánh Truy Kích';
+        this.executeMovementSkill(state, 'teleport_dash', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[7] <= 0 && dist < 44) {
+        state.pursuitModeLabel = 'Móc Kéo Truy Kích';
+        this.executeMovementSkill(state, 'grappling_hook', pos, yawRef, obstacles, target);
+      } else if (state.cooldowns[16] <= 0 && Math.random() < 0.25) {
         state.pursuitModeLabel = 'Đuổi Theo Trên Không';
         this.executeMovementSkill(state, 'aerial_chase', pos, yawRef, obstacles, target);
       }
-    } else if (dist > 14 && allowAutoSkills && state.cooldowns[8] <= 0 && Math.random() < 0.12) {
-      state.pursuitModeLabel = 'Lướt Sét Đón Đầu';
-      this.executeMovementSkill(state, 'lightning_dash', pos, yawRef, obstacles, target);
+    } else if (dist > 14 && allowAutoSkills) {
+      if (state.grounded && state.cooldowns[8] <= 0 && Math.random() < 0.08) {
+        state.pursuitModeLabel = 'Lướt Sét Đón Đầu';
+        this.executeMovementSkill(state, 'lightning_dash', pos, yawRef, obstacles, target);
+      } else if (!state.grounded && state.cooldowns[12] <= 0 && Math.random() < 0.06) {
+        state.pursuitModeLabel = 'Xoáy Không Bổ Nhào';
+        this.executeMovementSkill(state, 'aerial_spin', pos, yawRef, obstacles, target);
+      } else if (state.grounded && state.cooldowns[10] <= 0 && Math.random() < 0.05) {
+        state.pursuitModeLabel = 'Trượt Áp Sát';
+        this.executeMovementSkill(state, 'hyper_slide', pos, yawRef, obstacles, target);
+      } else {
+        state.pursuitModeLabel = state.isFlying ? 'Ngự Không Bám Sát' : 'Chạy Bộ Truy Kích';
+      }
     } else {
       state.pursuitModeLabel = state.isFlying ? 'Ngự Không Bám Sát' : 'Chạy Bám Đuổi';
     }
 
-    if (state.isFlying && dyRaw > 4.0) ascend = true;
+    if (
+      state.isFlying &&
+      dist < 14 &&
+      dyRaw < 2.4 &&
+      state.spiralTimer <= 0 &&
+      state.worldTravelTimer <= 0 &&
+      state.flightBurstTimer <= 0
+    ) {
+      state.isFlying = false;
+    }
+    if (state.isFlying && pos.y < target.pos.y + 1.5) ascend = true;
+    if (state.isFlying && (pos.y > target.pos.y + 4.5 || (dist < 10 && dyRaw < 2.0))) descend = true;
     if (state.pursuitActive && dist > 26 && state.superSpeedTimer < 0.25) {
       state.superSpeedTimer = 0.45;
     }
@@ -856,8 +975,8 @@ export class MovementEngine {
     return {
       moveX: aimX,
       moveZ: aimZ,
-      hasInput: dist > Math.max(1.8, target.radius + 0.8),
-      sprintHeld: dist > 4.5,
+      hasInput: dist > Math.max(1.2, target.radius + 0.35),
+      sprintHeld: dist > 7.5,
       ascendHeld: ascend,
       descendHeld: descend,
     };
@@ -878,7 +997,8 @@ export class MovementEngine {
     obstacles: SolidObstacle[],
     externalKnockVel: THREE.Vector3,
     statusFlags: { dead: boolean; stunned: boolean; slowed: boolean; berserk: boolean; speedScale: number },
-  ): { animState: HeroAnimState; moveNorm: number } {
+    quietMode = false,
+  ): { animState: HeroAnimState; moveNorm: number; terrainY: number } {
     // Tick cooldowns & timers
     for (let i = 0; i < state.cooldowns.length; i++) {
       if (state.cooldowns[i] > 0) state.cooldowns[i] = Math.max(0, state.cooldowns[i] - dt);
@@ -911,6 +1031,14 @@ export class MovementEngine {
     }
     if (state.flightBurstTimer > 0) {
       state.flightBurstTimer = Math.max(0, state.flightBurstTimer - dt);
+      if (
+        state.flightBurstTimer <= 0 &&
+        state.hoverTimer <= 0 &&
+        state.worldTravelTimer <= 0 &&
+        state.godModeTimer <= 0
+      ) {
+        state.isFlying = false;
+      }
     }
     if (state.landingTimer > 0) state.landingTimer = Math.max(0, state.landingTimer - dt);
     if (state.activeAnimOverrideTimer > 0) {
@@ -924,13 +1052,16 @@ export class MovementEngine {
     const berserkBoost = (statusFlags.berserk ? 1.22 : 1.0) * (isGod ? 1.38 : 1.0);
     const skillScale = Math.max(0.75, statusFlags.speedScale);
 
-    // 1. Slope Measurement under Fighter
-    const hCenter = this.terrain.getHeightAt(pos.x, pos.z);
-    const sampleStep = 0.85;
+    // 1. Slope Measurement under Fighter (skipped when airborne/idle/distant to save terrain evals)
     const fwdX = Math.sin(yawRef.yaw);
     const fwdZ = Math.cos(yawRef.yaw);
-    const hAhead = this.terrain.getHeightAt(pos.x + fwdX * sampleStep, pos.z + fwdZ * sampleStep);
-    const slopeDelta = THREE.MathUtils.clamp((hAhead - hCenter) / sampleStep, -1.0, 1.0);
+    let slopeDelta = 0;
+    if (!quietMode && state.grounded && !state.isFlying && (input.hasInput || state.speedHoriz >= 0.8)) {
+      const hCenter = this.terrain.getHeightAt(pos.x, pos.z);
+      const sampleStep = 0.85;
+      const hAhead = this.terrain.getHeightAt(pos.x + fwdX * sampleStep, pos.z + fwdZ * sampleStep);
+      slopeDelta = THREE.MathUtils.clamp((hAhead - hCenter) / sampleStep, -1.0, 1.0);
+    }
     state.slopePitch = THREE.MathUtils.damp(state.slopePitch, -slopeDelta * 0.7, 10, dt);
 
     // Slope speed modifier: uphill slows slightly, downhill accelerates!
@@ -954,8 +1085,12 @@ export class MovementEngine {
         state.vx = this._tmpTo.x * pullSpeed;
         state.vy = this._tmpTo.y * pullSpeed;
         state.vz = this._tmpTo.z * pullSpeed;
-        yawRef.yaw = Math.atan2(this._tmpTo.x, this._tmpTo.z);
-        if (Math.random() < 0.55) {
+        const gYaw = Math.atan2(this._tmpTo.x, this._tmpTo.z);
+        let dYaw = gYaw - yawRef.yaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        yawRef.yaw += dYaw * (1 - Math.exp(-10 * dt));
+        if (!quietMode && Math.random() < 0.55) {
           this.vfx.spawnBeamStreak(
             pos.x,
             pos.y + 1.2,
@@ -1000,9 +1135,24 @@ export class MovementEngine {
       const desiredVx = input.hasInput ? input.moveX * targetSpeed : 0;
       const desiredVz = input.hasInput ? input.moveZ * targetSpeed : 0;
 
-      // Steady forward cruise velocity (zero pointless lateral circle looping in mid-air!)
-      const spiralAddX = 0;
-      const spiralAddZ = 0;
+      // Smooth Curved Spiral Flight Arc (graceful curve, zero high-frequency lateral shaking)
+      let spiralAddX = 0;
+      let spiralAddZ = 0;
+      if (state.spiralTimer > 0 && state.isFlying) {
+        const arcRate = Math.min(0.85, state.spiralRpm);
+        state.spiralPhase += dt * arcRate * Math.PI * 2;
+        const tangentX = -Math.sin(state.spiralPhase);
+        const tangentZ = Math.cos(state.spiralPhase);
+        const spiralSpd = Math.min(7.5, state.spiralRadius * 1.45);
+        spiralAddX = tangentX * spiralSpd;
+        spiralAddZ = tangentZ * spiralSpd;
+        const desiredSpiralClimb = input.descendHeld
+          ? -prof.flightClimbSpeed
+          : input.ascendHeld
+            ? prof.flightClimbSpeed * 0.85
+            : 4.8;
+        state.vy = THREE.MathUtils.damp(state.vy, desiredSpiralClimb, 5.5, dt);
+      }
 
       if (state.slideTimer > 0) {
         // Hyper Slide preserves momentum with low sliding friction
@@ -1021,8 +1171,8 @@ export class MovementEngine {
         // Airborne or Free Flight Steering & Air Drag
         const airRate = state.isFlying ? prof.flightSpeed * 1.45 : prof.airAccel;
         if (input.hasInput) {
-          state.vx += (desiredVx + spiralAddX - state.vx) * Math.min(1, (airRate / 18) * dt * 2.4);
-          state.vz += (desiredVz + spiralAddZ - state.vz) * Math.min(1, (airRate / 18) * dt * 2.4);
+          state.vx += (desiredVx + spiralAddX - state.vx) * Math.min(1, (airRate / 18) * dt * 2.2);
+          state.vz += (desiredVz + spiralAddZ - state.vz) * Math.min(1, (airRate / 18) * dt * 2.2);
         } else if (state.hoverTimer > 0 || state.isFlying) {
           state.vx *= Math.exp(-prof.hoverDrag * dt);
           state.vz *= Math.exp(-prof.hoverDrag * dt);
@@ -1032,14 +1182,16 @@ export class MovementEngine {
         }
       }
 
-      // Vertical Physics: Steady-Altitude Cruise Flight / Hover / Wall Run / Dynamic Gravity
+      // Vertical Physics: Flight / Hover / Wall Run / Dynamic Gravity
       if (state.isFlying) {
         const climbTarget = input.ascendHeld
           ? prof.flightClimbSpeed
           : input.descendHeld
             ? -prof.flightClimbSpeed * 1.15
-            : 0;
-        state.vy = THREE.MathUtils.damp(state.vy, climbTarget, 7.5, dt);
+            : state.hoverTimer > 0
+              ? Math.sin(elapsed * 2.4) * 0.3
+              : 0;
+        state.vy = THREE.MathUtils.damp(state.vy, climbTarget, 7.0, dt);
       } else {
         let gMult = prof.gravityScale;
         if (state.hoverTimer > 0) gMult = 0.06;
@@ -1054,21 +1206,21 @@ export class MovementEngine {
         let diff = input.faceTargetYaw - yawRef.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        const turnBlend = 1 - Math.exp(-Math.min(11, prof.turnResponsiveness) * dt);
+        const turnBlend = 1 - Math.exp(-Math.min(8.5, prof.turnResponsiveness) * dt);
         yawRef.yaw += diff * turnBlend;
-        state.turnLean = THREE.MathUtils.damp(state.turnLean, 0, 10, dt);
+        state.turnLean = THREE.MathUtils.damp(state.turnLean, 0, 9, dt);
       } else if (input.hasInput && state.slideTimer <= 0) {
         const targetYaw = Math.atan2(input.moveX, input.moveZ);
         let diff = targetYaw - yawRef.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        const turnBlend = 1 - Math.exp(-Math.min(12, prof.turnResponsiveness) * dt);
+        const turnBlend = 1 - Math.exp(-Math.min(8.8, prof.turnResponsiveness) * dt);
         yawRef.yaw += diff * turnBlend;
-        const bankRaw = Math.abs(diff) < 0.05 ? 0 : -diff * 0.34 * prof.leanMultiplier;
-        const bankTarget = THREE.MathUtils.clamp(bankRaw, -0.36, 0.36);
-        state.turnLean = THREE.MathUtils.damp(state.turnLean, bankTarget, 8, dt);
+        const bankRaw = Math.abs(diff) < 0.05 ? 0 : -diff * 0.32 * prof.leanMultiplier;
+        const bankTarget = THREE.MathUtils.clamp(bankRaw, -0.34, 0.34);
+        state.turnLean = THREE.MathUtils.damp(state.turnLean, bankTarget, 7.5, dt);
       } else {
-        state.turnLean = THREE.MathUtils.damp(state.turnLean, 0, 10, dt);
+        state.turnLean = THREE.MathUtils.damp(state.turnLean, 0, 9, dt);
       }
     }
 
@@ -1085,17 +1237,24 @@ export class MovementEngine {
       pos.z = (pos.z / radial) * arenaRadius;
     }
 
-    // 5. Solid Obstacle Collision, Auto Parkour Vault & Wall Run Contact
+    // 5. Solid Obstacle Collision, Auto Parkour Vault & Wall Run Contact (O(1) SpatialHashGrid)
     let touchingWall = false;
-    for (let i = 0; i < obstacles.length; i++) {
-      const ob = obstacles[i];
+    let obsCount = obstacles.length;
+    if (this.obstacleGrid) {
+      this.obstacleGrid.queryRadius(pos.x, pos.z, 6.5, this._obsQueryOut);
+      obsCount = this._obsQueryOut.length;
+    }
+    for (let i = 0; i < obsCount; i++) {
+      const ob = this.obstacleGrid ? this._obsQueryOut[i].item : obstacles[i];
       const dx = pos.x - ob.x;
       const dz = pos.z - ob.z;
       const minD = ob.radius + 0.65;
+      const checkR = minD + 0.45;
       const dSq = dx * dx + dz * dz;
-      const obTop = this.terrain.getHeightAt(ob.x, ob.z) + ob.height;
+      if (dSq >= checkR * checkR) continue;
+      const obTop = ob.topY ?? (ob.topY = this.terrain.getHeightAt(ob.x, ob.z) + ob.height);
 
-      if (dSq < (minD + 0.45) * (minD + 0.45) && pos.y < obTop - 0.3) {
+      if (pos.y < obTop - 0.3) {
         const d = Math.max(0.01, Math.sqrt(dSq));
         const nx = dx / d;
         const nz = dz / d;
@@ -1177,20 +1336,24 @@ export class MovementEngine {
       if (state.wasAirborne) {
         if (state.meteorPhase !== 'none') {
           state.meteorPhase = 'none';
-          this.vfx.spawnShockwave(pos.x, surfaceY + 0.05, pos.z, state.meteorColor, 0.5, state.meteorImpactRadius, 0.52);
-          this.vfx.spawnGroundCrack(pos.x, surfaceY + 0.03, pos.z, state.meteorImpactRadius * 0.8, true);
-          this.vfx.spawnDebrisDust(pos.x, surfaceY, pos.z, state.meteorImpactRadius * 0.65, 16);
-          this.vfx.spawnChiExplosion(pos.x, surfaceY + 0.5, pos.z, state.meteorColor, state.meteorImpactRadius);
-          this.hooks.onPlaySfx?.('meteor', pos);
-          this.hooks.onCameraShake?.(0.18, 0.22);
+          if (!quietMode) {
+            this.vfx.spawnShockwave(pos.x, surfaceY + 0.05, pos.z, state.meteorColor, 0.5, state.meteorImpactRadius, 0.52);
+            this.vfx.spawnGroundCrack(pos.x, surfaceY + 0.03, pos.z, state.meteorImpactRadius * 0.8, true);
+            this.vfx.spawnDebrisDust(pos.x, surfaceY, pos.z, state.meteorImpactRadius * 0.65, 16);
+            this.vfx.spawnChiExplosion(pos.x, surfaceY + 0.5, pos.z, state.meteorColor, state.meteorImpactRadius);
+            this.hooks.onPlaySfx?.('meteor', pos);
+            this.hooks.onCameraShake?.(0.18, 0.22);
+          }
           this.hooks.onAoeImpact?.(pos, state.meteorImpactRadius, state.meteorDamageMult, state.meteorColor);
           state.landingTimer = 0.26;
         } else if (state.vy < -14) {
-          this.vfx.spawnShockwave(pos.x, surfaceY + 0.05, pos.z, prof.accentColorHex, 0.3, 3.8, 0.32);
-          this.vfx.spawnDebrisDust(pos.x, surfaceY, pos.z, 2.8, 8);
-          this.hooks.onPlaySfx?.('land', pos);
+          if (!quietMode) {
+            this.vfx.spawnShockwave(pos.x, surfaceY + 0.05, pos.z, prof.accentColorHex, 0.3, 3.8, 0.32);
+            this.vfx.spawnDebrisDust(pos.x, surfaceY, pos.z, 2.8, 8);
+            this.hooks.onPlaySfx?.('land', pos);
+          }
           state.landingTimer = 0.2;
-        } else if (state.vy < -6) {
+        } else if (state.vy < -6 && !quietMode) {
           this.vfx.spawnDebrisDust(pos.x, surfaceY, pos.z, 1.8, 4);
         }
       }
@@ -1220,36 +1383,54 @@ export class MovementEngine {
 
     state.speedHoriz = Math.hypot(state.vx, state.vz);
 
-    // 7. Pooled High-Speed Afterimages, Water Ripples & Flight Plumes
-    if (canWaterRun && state.grounded && state.speedHoriz > 5) {
-      state.waterStepAccum -= dt;
-      if (state.waterStepAccum <= 0) {
-        state.waterStepAccum = 0.16;
-        this.vfx.spawnShockwave(pos.x, WATER_LEVEL + 0.05, pos.z, 0x7dd3fc, 0.25, 2.2, 0.35);
-        this.vfx.spawnBurst(pos.x, WATER_LEVEL + 0.15, pos.z, 0xe0f2fe, 5, 4.2, 0.45);
-        this.hooks.onPlaySfx?.('water', pos);
+    // 7. Pooled High-Speed Afterimages, Water Ripples & Flight Plumes (culled for distant units)
+    if (!quietMode) {
+      if (canWaterRun && state.grounded && state.speedHoriz > 5) {
+        state.waterStepAccum -= dt;
+        if (state.waterStepAccum <= 0) {
+          state.waterStepAccum = 0.16;
+          this.vfx.spawnShockwave(pos.x, WATER_LEVEL + 0.05, pos.z, 0x7dd3fc, 0.25, 2.2, 0.35);
+          this.vfx.spawnBurst(pos.x, WATER_LEVEL + 0.15, pos.z, 0xe0f2fe, 5, 4.2, 0.45);
+          this.hooks.onPlaySfx?.('water', pos);
+        }
       }
-    }
 
-    if (
-      state.superSpeedTimer > 0 ||
-      state.slideTimer > 0 ||
-      state.godModeTimer > 0 ||
-      state.worldTravelTimer > 0 ||
-      state.speedHoriz >= prof.superSpeed * 0.85
-    ) {
-      state.afterimageAccum -= dt;
-      if (state.afterimageAccum <= 0) {
-        state.afterimageAccum = state.godModeTimer > 0 ? 0.075 : 0.11;
-        this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, state.activeSkillColor);
+      if (
+        state.superSpeedTimer > 0 ||
+        state.slideTimer > 0 ||
+        state.godModeTimer > 0 ||
+        state.worldTravelTimer > 0 ||
+        state.speedHoriz >= prof.superSpeed * 0.82
+      ) {
+        state.afterimageAccum -= dt;
+        if (state.afterimageAccum <= 0) {
+          state.afterimageAccum = state.godModeTimer > 0 ? 0.08 : 0.12;
+          this.vfx.spawnAfterimage(pos.x, pos.y, pos.z, yawRef.yaw, state.activeSkillColor);
+        }
       }
-    }
 
-    if (state.isFlying || state.spiralTimer > 0 || state.aerialSpinTimer > 0) {
-      state.flightTrailAccum -= dt;
-      if (state.flightTrailAccum <= 0) {
-        state.flightTrailAccum = 0.09;
-        this.vfx.spawnBurst(pos.x, pos.y + 0.6, pos.z, state.activeSkillColor, 2, 3.2, 0.5);
+      if (state.isFlying || state.spiralTimer > 0 || state.aerialSpinTimer > 0 || state.superSpeedTimer > 0) {
+        state.flightTrailAccum -= dt;
+        if (state.flightTrailAccum <= 0 && state.speedHoriz > 5.0) {
+          state.flightTrailAccum = 0.075;
+          const tailDist = Math.min(3.4, Math.max(1.2, state.speedHoriz * 0.12));
+          const vxNorm = state.vx / Math.max(1, state.speedHoriz);
+          const vzNorm = state.vz / Math.max(1, state.speedHoriz);
+          this.vfx.spawnBeamStreak(
+            pos.x - vxNorm * tailDist,
+            pos.y + 1.0 - state.vy * 0.05,
+            pos.z - vzNorm * tailDist,
+            pos.x,
+            pos.y + 1.05,
+            pos.z,
+            state.activeSkillColor,
+            state.spiralTimer > 0 || state.godModeTimer > 0 ? 0.92 : 0.56,
+            0.22,
+          );
+          if (state.isFlying || state.spiralTimer > 0) {
+            this.vfx.spawnBurst(pos.x, pos.y + 0.65, pos.z, state.activeSkillColor, 2, 2.8, 0.45);
+          }
+        }
       }
     }
 
@@ -1275,6 +1456,6 @@ export class MovementEngine {
     else if (state.speedHoriz > 0.6) animState = 'walk';
 
     const moveNorm = THREE.MathUtils.clamp(state.speedHoriz / Math.max(1, prof.superSpeed), 0, 1.4);
-    return { animState, moveNorm };
+    return { animState, moveNorm, terrainY };
   }
 }

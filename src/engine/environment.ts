@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GraphicsQuality } from '../types/game';
 import { MaterialLibrary } from './materials';
+import { SpatialHashGrid } from './SpatialHashGrid';
 import {
   ARENA_CENTER,
   ARENA_RADIUS,
@@ -17,11 +18,13 @@ export interface SolidObstacle {
   z: number;
   radius: number;
   height: number;
+  topY?: number;
 }
 
 export interface WorldEnvironment {
   group: THREE.Group;
   obstacles: SolidObstacle[];
+  obstacleGrid: SpatialHashGrid<SolidObstacle>;
   brazierLights: THREE.PointLight[];
   waypointCrystal: THREE.Mesh;
   setQuality: (quality: GraphicsQuality) => void;
@@ -141,15 +144,15 @@ export function createWorldEnvironment(
     bridgeGroup.add(deck);
 
     for (const side of [-7.2, 7.2]) {
-      const rail = new THREE.Mesh(railGeo, materials.darkStone);
+    const rail = new THREE.Mesh(railGeo, materials.darkStone);
       rail.position.set(bx + side, 4.9, bz);
-      rail.castShadow = true;
+      rail.castShadow = false;
       bridgeGroup.add(rail);
 
       for (const pzOffset of [-24, -12, 0, 12, 24]) {
         const post = new THREE.Mesh(postGeo, materials.goldTrim);
         post.position.set(bx + side, 5.6, bz + pzOffset);
-        post.castShadow = true;
+        post.castShadow = false;
         bridgeGroup.add(post);
       }
     }
@@ -321,9 +324,9 @@ export function createWorldEnvironment(
   const canopy2Inst = new THREE.InstancedMesh(cone2Geo, materials.foliage, treeCount);
   const canopy3Inst = new THREE.InstancedMesh(cone3Geo, materials.foliage, treeCount);
 
-  trunkInst.castShadow = true;
-  trunkInst.receiveShadow = true;
-  canopy1Inst.castShadow = true;
+  trunkInst.castShadow = false;
+  trunkInst.receiveShadow = false;
+  canopy1Inst.castShadow = false;
   canopy2Inst.castShadow = false;
   canopy3Inst.castShadow = false;
 
@@ -524,14 +527,17 @@ export function createWorldEnvironment(
 
   let envFrame = 0;
   const setQuality = (quality: GraphicsQuality) => {
+    const richShader = quality === 'high' || quality === 'ultra' || quality === 'cinematic';
+    materials.setShaderDetail(richShader);
+    materials.windShaderUniforms.uWindEnabled.value = quality === 'low' ? 0 : 1;
     if (quality === 'ultra' || quality === 'cinematic') {
       grassInst.count = gCount;
       grassInst.visible = true;
     } else if (quality === 'high') {
-      grassInst.count = Math.floor(gCount * 0.42);
+      grassInst.count = Math.floor(gCount * 0.72);
       grassInst.visible = true;
     } else if (quality === 'medium') {
-      grassInst.count = Math.floor(gCount * 0.22);
+      grassInst.count = Math.floor(gCount * 0.34);
       grassInst.visible = true;
     } else {
       grassInst.count = 0;
@@ -571,9 +577,25 @@ export function createWorldEnvironment(
     }
   };
 
+  // Pre-cache exact terrain topY for every static obstacle and index them into an O(1) SpatialHashGrid
+  const obstacleGrid = new SpatialHashGrid<SolidObstacle>(18);
+  for (let i = 0; i < obstacles.length; i++) {
+    const ob = obstacles[i];
+    ob.topY = terrain.getHeightAt(ob.x, ob.z) + ob.height;
+    obstacleGrid.insert(`obs-${i}`, ob.x, ob.z, ob.radius, ob);
+  }
+
+  // Freeze all static world matrices once so Three.js skips hundreds of matrix recalculations per frame
+  group.updateMatrixWorld(true);
+  group.traverse((obj) => {
+    if (obj === waypointCrystal || obj === eastCrystal || obj === group) return;
+    obj.matrixAutoUpdate = false;
+  });
+
   return {
     group,
     obstacles,
+    obstacleGrid,
     brazierLights,
     waypointCrystal,
     setQuality,

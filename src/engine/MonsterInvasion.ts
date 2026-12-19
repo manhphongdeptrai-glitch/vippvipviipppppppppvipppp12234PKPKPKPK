@@ -91,16 +91,16 @@ interface MonsterSpec {
 }
 
 export const MONSTER_SPECS: MonsterSpec[] = [
-  { kind: 'goblin', name: 'Goblin Đột Kích Khổng Lồ', isBoss: false, hp: 58000, atk: 88, speed: 23.0, range: 3.8, radius: 1.5, primaryHex: 0x3f6212, accentHex: 0x78350f, glowHex: 0xfacc15, scale: 2.1, xp: 400, gold: 250 },
-  { kind: 'skeleton', name: 'Chiến Binh Xương Khổng Lồ', isBoss: false, hp: 78000, atk: 105, speed: 21.0, range: 4.2, radius: 1.65, primaryHex: 0xe2e8f0, accentHex: 0x475569, glowHex: 0x38bdf8, scale: 2.3, xp: 550, gold: 320 },
-  { kind: 'dark_knight', name: 'Kỵ Sĩ Hắc Ám Khổng Lồ', isBoss: false, hp: 138000, atk: 148, speed: 22.0, range: 4.8, radius: 1.9, primaryHex: 0x1e1b2e, accentHex: 0x7f1d1d, glowHex: 0xef4444, scale: 2.55, xp: 850, gold: 550 },
-  { kind: 'demon', name: 'Ác Quỷ Địa Ngục Khổng Lồ', isBoss: false, hp: 152000, atk: 168, speed: 24.5, range: 5.0, radius: 2.0, primaryHex: 0x7f1d1d, accentHex: 0x18181b, glowHex: 0xff4500, scale: 2.65, xp: 1000, gold: 650 },
-  { kind: 'dragon', name: 'Rồng Ma Cổ Đại', isBoss: false, hp: 195000, atk: 190, speed: 26.0, range: 12.5, radius: 2.4, primaryHex: 0x991b1b, accentHex: 0xf59e0b, glowHex: 0xfb923c, scale: 2.95, xp: 1400, gold: 900 },
-  { kind: 'shadow_beast', name: 'Quái Thú Bóng Đêm', isBoss: false, hp: 112000, atk: 140, speed: 27.0, range: 4.4, radius: 1.8, primaryHex: 0x18181b, accentHex: 0x581c87, glowHex: 0xc084fc, scale: 2.4, xp: 800, gold: 500 },
-  { kind: 'stone_golem', name: 'Người Đá Khổng Lồ', isBoss: false, hp: 220000, atk: 185, speed: 19.0, range: 5.5, radius: 2.7, primaryHex: 0x57534e, accentHex: 0x292524, glowHex: 0xf59e0b, scale: 3.1, xp: 1200, gold: 750 },
-  { kind: 'fire_monster', name: 'Quái Vật Lửa Khổng Lồ', isBoss: false, hp: 132000, atk: 165, speed: 22.5, range: 11.5, radius: 2.0, primaryHex: 0x9a3412, accentHex: 0x450a0a, glowHex: 0xff6b2b, scale: 2.55, xp: 950, gold: 600 },
-  { kind: 'ice_monster', name: 'Quái Vật Băng Khổng Lồ', isBoss: false, hp: 144000, atk: 158, speed: 21.5, range: 11.5, radius: 2.05, primaryHex: 0x0369a1, accentHex: 0xe0f2fe, glowHex: 0x7dd3fc, scale: 2.6, xp: 950, gold: 600 },
-  { kind: 'ancient_boss', name: 'Ancient Boss · Chúa Tể Vực Thẳm', isBoss: true, hp: 2400000, atk: 310, speed: ENGINE_TUNING_100.ancientBossBaseSpeed, range: 14.0, radius: 6.2, primaryHex: 0x18181b, accentHex: 0xf59e0b, glowHex: 0xe11d48, scale: 7.2, xp: 9000, gold: 6500 },
+  { kind: 'goblin', name: 'Goblin Đột Kích Khổng Lồ', isBoss: false, hp: 420_000_000, atk: 32_000_000, speed: 23.0, range: 3.8, radius: 1.5, primaryHex: 0x3f6212, accentHex: 0x78350f, glowHex: 0xfacc15, scale: 2.1, xp: 400, gold: 250 },
+  { kind: 'skeleton', name: 'Chiến Binh Xương Khổng Lồ', isBoss: false, hp: 580_000_000, atk: 38_000_000, speed: 21.0, range: 4.2, radius: 1.65, primaryHex: 0xe2e8f0, accentHex: 0x475569, glowHex: 0x38bdf8, scale: 2.3, xp: 550, gold: 320 },
+  { kind: 'dark_knight', name: 'Kỵ Sĩ Hắc Ám Khổng Lồ', isBoss: false, hp: 960_000_000, atk: 52_000_000, speed: 22.0, range: 4.8, radius: 1.9, primaryHex: 0x1e1b2e, accentHex: 0x7f1d1d, glowHex: 0xef4444, scale: 2.55, xp: 850, gold: 550 },
+  { kind: 'demon', name: 'Ác Quỷ Địa Ngục Khổng Lồ', isBoss: false, hp: 1_120_000_000, atk: 58_000_000, speed: 24.5, range: 5.0, radius: 2.0, primaryHex: 0x7f1d1d, accentHex: 0x18181b, glowHex: 0xff4500, scale: 2.65, xp: 1000, gold: 650 },
+  { kind: 'dragon', name: 'Rồng Ma Cổ Đại', isBoss: false, hp: 1_450_000_000, atk: 68_000_000, speed: 26.0, range: 12.5, radius: 2.4, primaryHex: 0x991b1b, accentHex: 0xf59e0b, glowHex: 0xfb923c, scale: 2.95, xp: 1400, gold: 900 },
+  { kind: 'shadow_beast', name: 'Quái Thú Bóng Đêm', isBoss: false, hp: 820_000_000, atk: 48_000_000, speed: 27.0, range: 4.4, radius: 1.8, primaryHex: 0x18181b, accentHex: 0x581c87, glowHex: 0xc084fc, scale: 2.4, xp: 800, gold: 500 },
+  { kind: 'stone_golem', name: 'Người Đá Khổng Lồ', isBoss: false, hp: 1_650_000_000, atk: 62_000_000, speed: 19.0, range: 5.5, radius: 2.7, primaryHex: 0x57534e, accentHex: 0x292524, glowHex: 0xf59e0b, scale: 3.1, xp: 1200, gold: 750 },
+  { kind: 'fire_monster', name: 'Quái Vật Lửa Khổng Lồ', isBoss: false, hp: 940_000_000, atk: 56_000_000, speed: 22.5, range: 11.5, radius: 2.0, primaryHex: 0x9a3412, accentHex: 0x450a0a, glowHex: 0xff6b2b, scale: 2.55, xp: 950, gold: 600 },
+  { kind: 'ice_monster', name: 'Quái Vật Băng Khổng Lồ', isBoss: false, hp: 1_020_000_000, atk: 54_000_000, speed: 21.5, range: 11.5, radius: 2.05, primaryHex: 0x0369a1, accentHex: 0xe0f2fe, glowHex: 0x7dd3fc, scale: 2.6, xp: 950, gold: 600 },
+  { kind: 'ancient_boss', name: 'Ancient Boss · Chúa Tể Vực Thẳm', isBoss: true, hp: 42_000_000_000, atk: 125_000_000, speed: ENGINE_TUNING_100.ancientBossBaseSpeed, range: 14.0, radius: 6.2, primaryHex: 0x18181b, accentHex: 0xf59e0b, glowHex: 0xe11d48, scale: 7.2, xp: 9000, gold: 6500 },
 ];
 
 export interface InvasionCallbacks {
@@ -125,9 +125,29 @@ export class MonsterInvasionManager {
   public readonly group = new THREE.Group();
   public readonly monsters: InvasionMonster[] = [];
   public wave = 0;
-  public allowAutoBoss = false;
+  public allowAutoBoss = true;
   private nextWaveTimer = 2.0;
   private idSeq = 1;
+  private readonly bossStunImmunity = new WeakMap<InvasionMonster, number>();
+  private readonly yawRates = new WeakMap<InvasionMonster, number>();
+
+  private steerYaw(m: InvasionMonster, desiredYaw: number, dt: number, maxTurnRate: number, deadzoneRad = 0.09) {
+    let diff = desiredYaw - m.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) <= deadzoneRad) {
+      this.yawRates.set(m, (this.yawRates.get(m) ?? 0) * Math.exp(-16 * dt));
+      return;
+    }
+    const desiredRate = THREE.MathUtils.clamp(diff * 3.2, -maxTurnRate, maxTurnRate);
+    const nextRate = THREE.MathUtils.damp(this.yawRates.get(m) ?? 0, desiredRate, 6.5, dt);
+    this.yawRates.set(m, nextRate);
+    const maxStep = Math.abs(diff);
+    const delta = THREE.MathUtils.clamp(nextRate * dt, -maxStep, maxStep);
+    m.yaw += delta;
+    while (m.yaw > Math.PI) m.yaw -= Math.PI * 2;
+    while (m.yaw < -Math.PI) m.yaw += Math.PI * 2;
+  }
 
   private readonly geosToDispose: THREE.BufferGeometry[] = [];
   private readonly matsToDispose: THREE.Material[] = [];
@@ -177,7 +197,7 @@ export class MonsterInvasionManager {
     return m;
   }
 
-  private findSafeDropSpot(preferCenter = false): { x: number; z: number } {
+  private findSafeDropSpot(preferCenter = false, preferredZoneIdx?: number): { x: number; z: number } {
     const anchors = [
       { x: 0, z: 118 },
       { x: 0, z: -260 },
@@ -186,12 +206,15 @@ export class MonsterInvasionManager {
       { x: 0, z: -680 },
     ];
     for (let attempt = 0; attempt < 28; attempt++) {
-      const anchor = preferCenter
-        ? anchors[0]
-        : anchors[Math.floor(Math.random() * anchors.length)];
+      const anchor =
+        typeof preferredZoneIdx === 'number' && attempt < 16
+          ? anchors[((preferredZoneIdx % anchors.length) + anchors.length) % anchors.length]
+          : preferCenter
+            ? anchors[0]
+            : anchors[Math.floor(Math.random() * anchors.length)];
       const ang = Math.random() * Math.PI * 2;
-      const spread = Math.min(72, Math.max(24, this.dropRadius * 0.14));
-      const r = 10 + Math.random() * spread;
+      const spread = Math.min(84, Math.max(28, this.dropRadius * 0.16));
+      const r = 12 + Math.random() * spread;
       const x = anchor.x + Math.cos(ang) * r;
       const z = anchor.z + Math.sin(ang) * r;
       if (this.terrain.isWaterAt(x, z)) continue;
@@ -205,7 +228,7 @@ export class MonsterInvasionManager {
       }
       if (!blocked) return { x, z };
     }
-    return { x: (Math.random() - 0.5) * 24, z: 110 + (Math.random() - 0.5) * 24 };
+    return { x: (Math.random() - 0.5) * 28, z: 110 + (Math.random() - 0.5) * 28 };
   }
 
   public spawnWave() {
@@ -213,16 +236,20 @@ export class MonsterInvasionManager {
     const scaleMult = 1 + (this.wave - 1) * 0.16;
 
     const nonBoss = MONSTER_SPECS.filter((m) => !m.isBoss);
-    const count = Math.min(14, 9 + Math.floor(this.wave * 0.9));
+    const count = Math.min(15, 10 + Math.floor(this.wave * 0.9));
 
     for (let i = 0; i < count; i++) {
       const spec = nonBoss[(this.wave * 3 + i) % nonBoss.length];
-      this.spawnSkyDropMonster(spec, scaleMult, i * 0.2, i < 3);
+      // Distribute wave monsters across all 5 warzones so every region has active monsters
+      const zoneIdx = (i + this.wave) % 5;
+      this.spawnSkyDropMonster(spec, scaleMult, i * 0.18, zoneIdx === 0, zoneIdx);
     }
 
     if (this.allowAutoBoss && (this.wave === 1 || this.wave % 2 === 0)) {
       const bossSpec = MONSTER_SPECS.find((m) => m.isBoss)!;
-      this.spawnSkyDropMonster(bossSpec, scaleMult, 0.9, this.wave === 1);
+      // Drop Ancient Boss in Citadel / Crystal Bridge / East / West (leaves Coliseum for Giant Boss #1)
+      const bossZone = this.wave === 1 ? 1 : (this.wave % 4);
+      this.spawnSkyDropMonster(bossSpec, scaleMult, 0.9, bossZone === 0, bossZone);
     }
   }
 
@@ -231,8 +258,9 @@ export class MonsterInvasionManager {
     scaleMult: number,
     heightStagger: number,
     preferCenter = false,
+    preferredZoneIdx?: number,
   ) {
-    const spot = this.findSafeDropSpot(preferCenter);
+    const spot = this.findSafeDropSpot(preferCenter, preferredZoneIdx);
     const groundY = Math.max(this.terrain.getHeightAt(spot.x, spot.z), WATER_LEVEL);
     const startY = groundY + 26 + heightStagger * 8;
 
@@ -530,19 +558,37 @@ export class MonsterInvasionManager {
     m.bodyGroup.rotation.x = THREE.MathUtils.clamp(m.bodyGroup.rotation.x - (isCrit ? 0.34 : 0.18), -0.55, 0.55);
     m.bodyGroup.rotation.z = THREE.MathUtils.clamp(m.bodyGroup.rotation.z + (Math.random() - 0.5) * 0.35, -0.45, 0.45);
 
-    if (effect === 'stun') m.stunTimer = Math.max(m.stunTimer, m.isBoss ? 0.9 : 1.9);
-    if (effect === 'timeFreeze') m.stunTimer = Math.max(m.stunTimer, m.isBoss ? 1.4 : 2.8);
-    if (effect === 'slow') m.slowTimer = Math.max(m.slowTimer, 3.6);
+    const stunImm = m.isBoss ? (this.bossStunImmunity.get(m) ?? 0) : 0;
+    if (effect === 'stun') {
+      if (!m.isBoss) {
+        m.stunTimer = Math.max(m.stunTimer, 1.2);
+      } else if (stunImm <= 0) {
+        m.stunTimer = Math.max(m.stunTimer, 0.3);
+        this.bossStunImmunity.set(m, 6.0);
+      }
+    }
+    if (effect === 'timeFreeze') {
+      if (!m.isBoss) {
+        m.stunTimer = Math.max(m.stunTimer, 1.8);
+      } else if (stunImm <= 0) {
+        m.stunTimer = Math.max(m.stunTimer, 0.35);
+        this.bossStunImmunity.set(m, 7.0);
+      }
+    }
+    if (effect === 'slow') m.slowTimer = Math.max(m.slowTimer, m.isBoss ? 1.5 : 3.2);
     if (
       (effect === 'airborne' || effect === 'reverseGravity' || isCrit || knockForce >= 6.5) &&
       m.state !== 'falling'
     ) {
       const launchBase = effect === 'reverseGravity' ? 14.5 : effect === 'airborne' ? 9.8 : isCrit ? 7.2 : 5.0;
-      m.velY = Math.max(m.velY, launchBase * Math.min(1.0, resist));
-      if (m.isBoss && isCrit && rawAmount >= m.maxHp * 0.05) {
+      if (!m.isBoss || m.velY <= 0.1) {
+        m.velY = Math.max(m.velY, launchBase * Math.min(1.0, resist) * (m.isBoss ? 0.65 : 1.0));
+      }
+      if (m.isBoss && isCrit && rawAmount >= m.maxHp * 0.085 && stunImm <= 0) {
         m.state = 'standing_up';
-        m.stateTimer = 0.62;
-        m.bodyGroup.rotation.x = -0.68;
+        m.stateTimer = 0.32;
+        m.bodyGroup.rotation.x = -0.5;
+        this.bossStunImmunity.set(m, 6.5);
       }
     }
 
@@ -610,6 +656,10 @@ export class MonsterInvasionManager {
       if (m.attackCooldown > 0) m.attackCooldown -= dt;
       if (m.specialCooldown > 0) m.specialCooldown -= dt;
       if ((m.fleeCooldown ?? 0) > 0) m.fleeCooldown = Math.max(0, (m.fleeCooldown ?? 0) - dt);
+      if (m.isBoss) {
+        const si = this.bossStunImmunity.get(m) ?? 0;
+        if (si > 0) this.bossStunImmunity.set(m, Math.max(0, si - dt));
+      }
 
       const groundY = Math.max(this.terrain.getHeightAt(m.pos.x, m.pos.z), WATER_LEVEL - 0.5);
 
@@ -695,23 +745,27 @@ export class MonsterInvasionManager {
         m.pos.y = groundY;
       }
 
-      // Find Nearest Living Warrior Target
+      // Find Nearest Living Warrior Target using squared distance (avoids inner-loop sqrt)
       let nearest: DamageableTarget | null = null;
-      let bestDist = Infinity;
+      let bestDistSq = Infinity;
       for (let t = 0; t < targets.length; t++) {
         const tg = targets[t];
         if (tg.dead || tg.team === 'monster' || tg.isStealthed) continue;
-        const d = Math.hypot(tg.pos.x - m.pos.x, tg.pos.z - m.pos.z);
-        if (d < bestDist) {
-          bestDist = d;
+        const ddx = tg.pos.x - m.pos.x;
+        const ddz = tg.pos.z - m.pos.z;
+        const dSq = ddx * ddx + ddz * ddz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
           nearest = tg;
         }
       }
+      const bestDist = nearest ? Math.sqrt(bestDistSq) : Infinity;
 
       if (nearest) {
         const dx = nearest.pos.x - m.pos.x;
         const dz = nearest.pos.z - m.pos.z;
-        m.yaw = Math.atan2(dx, dz);
+        const maxTurn = m.isBoss ? 1.35 : 4.2;
+        const turnGuard = m.isBoss ? Math.max(6.5, m.radius * 1.15) : 2.0;
 
         if (m.state === 'flee') {
           m.fleeTimer = (m.fleeTimer ?? 0) - dt;
@@ -726,14 +780,14 @@ export class MonsterInvasionManager {
             const nz = fdz / fDist;
             m.pos.x += nx * fleeSpd * dt;
             m.pos.z += nz * fleeSpd * dt;
-            m.yaw = Math.atan2(nx, nz);
+            this.steerYaw(m, Math.atan2(nx, nz), dt, maxTurn * 1.15);
             if (Math.random() < 4.5 * dt) {
               this.vfx.spawnDebrisDust(m.pos.x, groundY, m.pos.z, 3.8, 5);
             }
           }
           if ((m.fleeTimer ?? 0) <= 0 || ((m.fleeTimer ?? 0) < 2.2 && bestDist < 34)) {
-            // Sudden 180° turnaround counter-attack!
-            m.yaw = Math.atan2(dx, dz);
+            // Sudden turnaround counter-attack with smooth inertia!
+            this.steerYaw(m, Math.atan2(dx, dz), dt, maxTurn * 2.0);
             m.state = 'cast_skill';
             m.stateTimer = 0.28;
             m.pendingBossSkill = Math.random() < 0.5 ? 'leap_crash' : 'meteor_storm';
@@ -745,7 +799,10 @@ export class MonsterInvasionManager {
             cb.onBossAudio?.('charge', m.kind, m.isBoss, m.pos);
           }
         } else if (m.state === 'hunt') {
-          if (m.isBoss && (m.fleeCooldown ?? 0) <= 0 && (m.hitFlash > 0 || bestDist < 26 || m.hp < m.maxHp * 0.9)) {
+          if (bestDist > turnGuard) {
+            this.steerYaw(m, Math.atan2(dx, dz), dt, maxTurn);
+          }
+          if (m.isBoss && (m.fleeCooldown ?? 0) <= 0 && m.hp < m.maxHp * 0.45) {
             const awayAng = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 1.4;
             const fleeDist = ENGINE_TUNING_100.bossFleeMinDist + Math.random() * 140;
             let fx = m.pos.x + Math.cos(awayAng) * fleeDist;
@@ -758,16 +815,16 @@ export class MonsterInvasionManager {
             }
             m.fleeTargetX = fx;
             m.fleeTargetZ = fz;
-            m.fleeTimer = 3.6 + Math.random() * 1.8;
-            m.fleeCooldown = 8.5 + Math.random() * 4.0;
+            m.fleeTimer = 2.6 + Math.random() * 1.2;
+            m.fleeCooldown = 16.0 + Math.random() * 5.0;
             m.state = 'flee';
             this.vfx.spawnShockwave(m.pos.x, groundY, m.pos.z, 0xf59e0b, 0.9, 10, 0.4);
           } else {
-          const bossSkillRange = m.isBoss ? 52 : 16;
+          const bossSkillRange = m.isBoss ? 78 : 16;
           if (m.specialCooldown <= 0 && bestDist < bossSkillRange) {
             m.state = 'cast_skill';
-            m.stateTimer = m.isBoss ? 0.42 : 0.52;
-            m.specialCooldown = m.isBoss ? 2.2 : 4.8;
+            m.stateTimer = m.isBoss ? 0.36 : 0.48;
+            m.specialCooldown = m.isBoss ? 1.35 : 4.2;
             if (m.isBoss) {
               const kit: NonNullable<InvasionMonster['pendingBossSkill']>[] = [
                 'shockwave_slam',
@@ -933,8 +990,10 @@ export class MonsterInvasionManager {
               if (tg.dead || tg.team === 'monster') continue;
               const tdx = tg.pos.x - centerX;
               const tdz = tg.pos.z - centerZ;
-              const td = Math.hypot(tdx, tdz);
-              if (td <= radius + tg.radius) {
+              const maxR = radius + tg.radius;
+              const tdSq = tdx * tdx + tdz * tdz;
+              if (tdSq <= maxR * maxR) {
+                const td = Math.sqrt(tdSq);
                 this._tmpDir.set(tdx / Math.max(0.01, td), 0, tdz / Math.max(0.01, td));
                 cb.onDamageTarget(
                   tg.id,

@@ -124,6 +124,11 @@ export function createHeroRig(
   let transformMode: 'none' | 'god' | 'dark' | 'berserk' = 'none';
   let shieldImpactTimer = 0;
   let lodTier: 'high' | 'medium' | 'low' = 'high';
+  let spinYAccum = 0;
+  let spinSettleTarget = 0;
+  let spinWasActive = false;
+  let spinAngularVel = 0;
+  let spinDirLocked = 1;
 
   const geosToDispose: THREE.BufferGeometry[] = [];
   const matsToDispose: THREE.Material[] = [];
@@ -1185,13 +1190,9 @@ export function createHeroRig(
     } else if (state === 'jump' || state === 'takeoff') {
       const isTakeoff = state === 'takeoff';
       hipY = isTakeoff ? 1.14 : 1.05;
-      if (isTakeoff) {
-        // Directional upward launch pose (no unintended 360 spinning)
-        rootRotY = 0;
-        rootRotX = -0.14;
-        rootRotZ = 0;
-      }
-      spineX = isTakeoff ? -0.14 : 0.12;
+      rootRotX = isTakeoff ? 0.14 : 0.12;
+      rootRotZ = isTakeoff ? 0.14 : 0.08;
+      spineX = isTakeoff ? -0.1 : 0.12;
       lThighX = -0.55;
       lShinX = 0.9;
       rThighX = 0.25;
@@ -1203,20 +1204,11 @@ export function createHeroRig(
       capeX = isTakeoff ? 1.2 : 0.95;
     } else if (state === 'double_jump' || state === 'triple_jump') {
       const p = Math.min(stateTime / 0.48, 1);
-      const ease = p * p * (3 - 2 * p);
       hipY = 1.06 + Math.sin(p * Math.PI) * 0.14;
-      if (state === 'double_jump') {
-        // Pure clean 360 front-flip around X axis (zero Euler wobble)
-        rootRotX = ease * Math.PI * 2;
-        rootRotY = 0;
-        rootRotZ = 0;
-      } else {
-        // Pure clean 720 upright corkscrew spin around Y axis
-        rootRotX = 0.22;
-        rootRotY = ease * ENGINE_TUNING_100.tripleJumpSpinRadians;
-        rootRotZ = 0;
-      }
-      spineX = 0.36;
+      // Sleek upright 360°/720° corkscrew spin around Y axis (no awkward backward/forward tumbling)
+      rootRotX = 0.2;
+      rootRotZ = state === 'double_jump' ? 0.12 : 0.16;
+      spineX = 0.34;
       lThighX = -0.82;
       rThighX = -0.82;
       lShinX = 1.18;
@@ -1240,20 +1232,23 @@ export function createHeroRig(
       capeX = 0.65;
     } else if (state === 'fly' || state === 'spiral_flight') {
       hipY = 1.14 + Math.sin(elapsed * 5.0) * 0.05;
-      // Sleek forward Superman flight alignment with subtle turn banking (no 360 Y-spin)
-      rootRotX = 0.26;
-      rootRotY = 0;
-      rootRotZ = THREE.MathUtils.clamp(turnLean * 0.95, -0.42, 0.42);
-      spineX = 0.26;
-      lArmX = -1.65;
-      rArmX = -1.65;
-      lArmZ = 0.52;
-      rArmZ = -0.52;
+      rootRotX = state === 'spiral_flight' ? 0.22 : 0.24;
+      if (state === 'spiral_flight') {
+        rootRotZ = 0.14;
+        rootRotY = stateTime * ENGINE_TUNING_100.spiralAscentSpinSpeed;
+      } else {
+        rootRotZ = THREE.MathUtils.clamp(turnLean * 0.9, -0.38, 0.38);
+      }
+      spineX = 0.24;
+      lArmX = -1.6;
+      rArmX = -1.6;
+      lArmZ = state === 'spiral_flight' ? 0.82 : 0.52;
+      rArmZ = state === 'spiral_flight' ? -0.82 : -0.52;
       lThighX = -0.22;
       lShinX = 0.42;
       rThighX = 0.18;
       rShinX = 0.28;
-      capeX = 1.28;
+      capeX = 1.24;
     } else if (state === 'hover') {
       hipY = 1.1 + Math.sin(elapsed * 3.4) * 0.05;
       spineX = 0.05;
@@ -1307,10 +1302,9 @@ export function createHeroRig(
       capeX = 1.3;
     } else if (state === 'teleport' || state === 'evasive') {
       hipY = 0.98;
-      spineX = 0.48;
-      if (state === 'evasive') {
-        rootRotZ = Math.min(stateTime / 0.35, 1) * Math.PI * 2;
-      }
+      spineX = 0.38;
+      rootRotX = 0.18;
+      rootRotZ = state === 'evasive' ? 0.18 : 0.1;
       lArmX = 0.75;
       rArmX = 0.75;
       lArmZ = 0.4;
@@ -1318,13 +1312,9 @@ export function createHeroRig(
       capeX = 1.35;
     } else if (state === 'direction_cut' || state === 'highspeed_turn') {
       hipY = 0.94;
-      spineX = 0.38;
-      rootRotZ =
-        state === 'direction_cut'
-          ? (turnLean >= 0 ? 1 : -1) * Math.min(stateTime / 0.32, 1) * Math.PI * 2
-          : turnLean !== 0
-            ? THREE.MathUtils.clamp(turnLean * 1.25, -0.58, 0.58)
-            : 0.45;
+      spineX = 0.34;
+      rootRotX = 0.18;
+      rootRotZ = turnLean !== 0 ? THREE.MathUtils.clamp(turnLean * 1.15, -0.42, 0.42) : 0.26;
       lThighX = -0.55;
       rThighX = 0.45;
       lArmX = 0.5;
@@ -1357,15 +1347,19 @@ export function createHeroRig(
       rArmZ = -0.5;
       capeX = 1.25;
     } else if (state === 'dodge' || state === 'roll') {
-      const p = Math.min(stateTime / 0.36, 1);
-      hipY = state === 'roll' ? 0.78 : 0.96;
-      rootRotX = p * Math.PI * 2;
-      spineX = 0.52;
-      lThighX = -0.82;
-      rThighX = -0.82;
-      lShinX = 1.22;
-      rShinX = 1.22;
-      capeX = 1.15;
+      hipY = state === 'roll' ? 0.88 : 0.98;
+      rootRotX = 0.22;
+      rootRotZ = 0.16;
+      spineX = 0.38;
+      lThighX = -0.68;
+      rThighX = -0.42;
+      lShinX = 0.95;
+      rShinX = 0.78;
+      lArmX = -0.7;
+      lArmZ = 0.65;
+      rArmX = -0.7;
+      rArmZ = -0.65;
+      capeX = 1.2;
     } else if (state === 'block' || state === 'parry') {
       const parrySnap = state === 'parry' ? Math.sin(Math.min(stateTime / 0.28, 1) * Math.PI) : 0;
       hipY = 0.96;
@@ -1388,19 +1382,18 @@ export function createHeroRig(
       rForeX = -0.25;
     } else if (state === 'cast') {
       const pulse = Math.sin(stateTime * 12) * 0.12;
-      hipY = 1.14 + Math.sin(stateTime * 6) * 0.06;
-      rootRotY = 0;
-      rootRotZ = 0;
-      spineX = -0.14;
-      lArmX = -2.1 + pulse;
-      rArmX = -2.1 - pulse;
-      lArmZ = 0.78;
-      rArmZ = -0.78;
+      hipY = 1.2 + Math.sin(stateTime * 6) * 0.08;
+      rootRotY = stateTime * 6.4;
+      rootRotZ = 0.08;
+      lArmX = -2.2 + pulse;
+      rArmX = -2.2 - pulse;
+      lArmZ = 0.85;
+      rArmZ = -0.85;
       capeX = 1.15;
     } else if (state === 'transform') {
       const pulse = Math.sin(stateTime * 16) * 0.1;
-      hipY = 1.24 + Math.abs(pulse) * 0.12;
-      rootRotY = 0;
+      hipY = 1.3 + Math.abs(pulse) * 0.14;
+      rootRotY = stateTime * 7.2;
       spineX = -0.22;
       lArmX = -1.75;
       rArmX = -1.75;
@@ -1425,8 +1418,8 @@ export function createHeroRig(
       capeX = 1.05;
     } else if (state === 'flurry') {
       const rapid = stateTime * 28;
-      rootRotY = 0;
-      spineY = Math.sin(rapid) * 0.42;
+      rootRotY = Math.sin(rapid * 0.4) * 0.9;
+      spineY = Math.sin(rapid) * 0.65;
       spineX = 0.22;
       rArmX = -1.15 + Math.cos(rapid) * 0.75;
       rArmZ = -0.45;
@@ -1462,39 +1455,38 @@ export function createHeroRig(
     } else if (state === 'attack3') {
       const p = Math.min(stateTime / 0.48, 1);
       const easeP = p * p * (3 - 2 * p);
-      rootRotY = 0;
-      spineY = THREE.MathUtils.lerp(-0.72, 0.78, easeP);
-      spineX = THREE.MathUtils.lerp(-0.32, 0.46, easeP);
-      rArmX = THREE.MathUtils.lerp(-2.35, 0.35, easeP);
+      rootRotY = easeP * Math.PI * 2;
+      spineX = THREE.MathUtils.lerp(-0.32, 0.44, easeP);
+      rArmX = THREE.MathUtils.lerp(-2.3, 0.35, easeP);
       rArmZ = -0.42;
       rForeX = -0.1;
       lArmX = -0.8;
       lArmZ = 0.75;
-      hipY = 1.08 + Math.sin(p * Math.PI) * 0.2;
+      hipY = 1.08 + Math.sin(p * Math.PI) * 0.24;
       capeX = 1.05;
     } else if (state === 'skill') {
       const p = Math.min(stateTime / 0.58, 1);
-      hipY = 1.1 + Math.sin(p * Math.PI) * 0.16;
-      rootRotY = 0;
-      rootRotZ = 0;
-      spineX = THREE.MathUtils.lerp(-0.28, 0.34, p);
-      spineY = Math.sin(p * Math.PI) * 0.45;
-      rArmX = THREE.MathUtils.lerp(-2.1, -0.65, p);
-      rArmZ = -0.72;
-      lArmX = THREE.MathUtils.lerp(-1.8, -0.55, p);
-      lArmZ = 0.72;
+      const easeP = p * p * (3 - 2 * p);
+      hipY = 1.12 + Math.sin(p * Math.PI) * 0.2;
+      rootRotY = easeP * Math.PI * 2;
+      rootRotZ = Math.sin(p * Math.PI) * 0.14;
+      spineY = Math.sin(p * Math.PI) * 0.36;
+      rArmX = -1.25;
+      rArmZ = -1.15;
+      lArmX = -1.1;
+      lArmZ = 1.0;
       capeX = 1.15;
     } else if (state === 'heavy_attack') {
       const p = Math.min(stateTime / 0.52, 1);
       const easeP = p * p * (3 - 2 * p);
-      rootRotY = 0;
-      spineY = THREE.MathUtils.lerp(-0.75, 0.75, easeP);
-      spineX = THREE.MathUtils.lerp(-0.34, 0.52, easeP);
+      rootRotY = easeP * Math.PI * 2;
+      spineY = THREE.MathUtils.lerp(-0.85, 0.85, easeP);
+      spineX = THREE.MathUtils.lerp(-0.3, 0.5, easeP);
       rArmX = THREE.MathUtils.lerp(-2.45, 0.42, easeP);
       rArmZ = -0.42;
       lArmX = THREE.MathUtils.lerp(-1.85, 0.22, easeP);
       lArmZ = 0.38;
-      hipY = 1.06 + Math.sin(p * Math.PI) * 0.18;
+      hipY = 1.06 + Math.sin(p * Math.PI) * 0.2;
       capeX = 1.1;
     } else if (state === 'hit' || state === 'hit_reaction' || state === 'stagger' || state === 'stun') {
       const wobble = state === 'stun' ? Math.sin(elapsed * 18) * 0.28 : Math.sin(stateTime * 22) * 0.12;
@@ -1728,19 +1720,25 @@ export function createHeroRig(
         wSocketX = Math.PI * 0.85;
         offSocketX = Math.PI * 0.85;
       } else if (cs === 'backflip') {
+        // Sleek compact 360° cyclone evade spin with tucked blade (no wide flailing arms)
         const easeP = p * p * (3 - 2 * p);
-        rootRotX = -easeP * Math.PI * 2;
-        hipY = 1.05 + swingCurve * 0.22;
-        spineX = -0.28;
-        lThighX = -0.95;
-        rThighX = -0.95;
-        lShinX = 1.28;
-        rShinX = 1.28;
-        rArmX = -1.4;
-        rArmZ = -0.52;
-        lArmX = -1.4;
-        lArmZ = 0.52;
-        wSocketX = Math.PI * 0.75;
+        rootRotY = easeP * Math.PI * 2;
+        rootRotX = 0.14;
+        rootRotZ = 0.12;
+        hipY = 1.04 + swingCurve * 0.16;
+        spineX = 0.24;
+        spineY = 0.35;
+        lThighX = -0.58;
+        rThighX = -0.32;
+        lShinX = 0.85;
+        rShinX = 0.65;
+        rArmX = -1.15;
+        rArmZ = -0.42;
+        rForeX = -0.55;
+        lArmX = -0.85;
+        lArmZ = 0.35;
+        lForeX = -0.6;
+        wSocketX = Math.PI * 0.82;
       } else if (cs === 'spear_thrust' || cs === 'counter_thrust') {
         const thrust = Math.sin(Math.min(1, p * 1.35) * Math.PI);
         spineY = THREE.MathUtils.lerp(0.62, -0.45, p);
@@ -1786,35 +1784,39 @@ export function createHeroRig(
         rArmX = -1.1;
         rArmZ = -0.9;
       } else if (cs === 'staff_cast') {
-        const easeP = p * p * (3 - 2 * p);
+        // Crisp steady ranged aiming / casting stance facing target (no spinning while shooting!)
+        const recoil = Math.sin(Math.min(1, p * 1.4) * Math.PI) * 0.16;
         if (combatLayer.weaponStyle === 'bow') {
-          spineY = 0.52;
+          spineY = 0.62;
+          spineX = -0.06;
           lArmX = -1.48;
-          lArmZ = 0.25;
-          lForeX = -0.06;
+          lArmZ = 0.22;
+          lForeX = -0.04;
           rArmX = -1.42;
-          rArmZ = -0.35;
-          rForeX = THREE.MathUtils.lerp(-1.25, -0.3, p);
+          rArmZ = -0.28;
+          rForeX = THREE.MathUtils.lerp(-1.25, -0.25, p);
           wSocketX = Math.PI * 0.5;
         } else if (combatLayer.weaponStyle === 'rifle') {
-          spineY = 0.32;
-          rArmX = -1.42;
-          rArmZ = -0.26;
+          spineY = 0.36;
+          spineX = -0.08 * recoil;
+          rArmX = -1.46 + recoil;
+          rArmZ = -0.22;
           rForeX = -0.18;
-          lArmX = -1.25;
-          lArmZ = 0.25;
+          lArmX = -1.28;
+          lArmZ = 0.22;
           lForeX = -0.35;
           wSocketX = Math.PI * 0.88;
         } else {
-          hipY = Math.max(hipY, 1.1 + swingCurve * 0.16);
-          spineX = 0.16;
-          rArmX = THREE.MathUtils.lerp(-2.35, -1.35, p);
-          rArmZ = -0.36;
-          rForeX = -0.18;
-          lArmX = -1.45;
-          lArmZ = 0.45;
+          hipY = Math.max(hipY, 1.06 + swingCurve * 0.08);
+          spineX = THREE.MathUtils.lerp(-0.18, 0.22, p);
+          spineY = 0.28;
+          rArmX = THREE.MathUtils.lerp(-2.25, -1.35, p);
+          rArmZ = -0.32;
+          rForeX = -0.22;
+          lArmX = -1.15;
+          lArmZ = 0.38;
           wSocketX = Math.PI * 0.68;
-          wSocketZ = easeP * Math.PI * 4;
+          wSocketZ = p * Math.PI * 2;
         }
       } else if (cs === 'staff_spin') {
         const easeP = p * p * (3 - 2 * p);
@@ -1895,44 +1897,86 @@ export function createHeroRig(
 
     const wrapPI = (a: number) => ((a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
 
-    const isFlippingX =
-      state === 'double_jump' ||
-      state === 'roll' ||
-      state === 'dodge' ||
-      combatLayer?.style === 'backflip';
-    if (isFlippingX) {
-      hips.rotation.x = rootRotX % (Math.PI * 2);
-    } else {
-      hips.rotation.x = THREE.MathUtils.damp(wrapPI(hips.rotation.x), rootRotX, 16, dt);
-    }
+    // Zero ugly X/Z backward tumbling flips — hips pitch and bank smoothly
+    hips.rotation.x = THREE.MathUtils.damp(wrapPI(hips.rotation.x), rootRotX, 14, dt);
+    hips.rotation.z = THREE.MathUtils.damp(wrapPI(hips.rotation.z), rootRotZ, 13, dt);
 
-    const isRollingZ = state === 'evasive' || state === 'direction_cut';
-    if (isRollingZ) {
-      hips.rotation.z = rootRotZ % (Math.PI * 2);
-    } else {
-      hips.rotation.z = THREE.MathUtils.damp(wrapPI(hips.rotation.z), rootRotZ, 15, dt);
-    }
+    // Continuous 360° Y-axis spin ONLY for dedicated flight/evasion spin states.
+    // Combat spin attacks use their crisp progress-synced ease-in-out rootRotY curve so strikes look sharp & intentional!
+    const isProgressSpinAttack = Boolean(
+      state === 'attack3' ||
+        state === 'heavy_attack' ||
+        state === 'skill' ||
+        (combatLayer &&
+          (combatLayer.style === 'spinning_slash' ||
+            combatLayer.style === 'axe_spin' ||
+            combatLayer.style === 'spear_spin' ||
+            combatLayer.style === 'dual_spin' ||
+            combatLayer.style === 'spinning_kick' ||
+            combatLayer.style === 'backflip')),
+    );
 
-    if (
-      state === 'aerial_spin' ||
-      state === 'triple_jump' ||
-      (combatLayer &&
-        (combatLayer.style === 'spinning_slash' ||
-          combatLayer.style === 'axe_spin' ||
-          combatLayer.style === 'spear_spin' ||
-          combatLayer.style === 'dual_spin' ||
-          combatLayer.style === 'spinning_kick'))
-    ) {
-      hips.rotation.y = rootRotY % (Math.PI * 2);
+    const isContinuousSpin =
+      !isProgressSpinAttack &&
+      (state === 'aerial_spin' ||
+        state === 'spiral_flight' ||
+        state === 'double_jump' ||
+        state === 'triple_jump' ||
+        state === 'dodge' ||
+        state === 'roll' ||
+        state === 'evasive' ||
+        state === 'direction_cut');
+
+    if (isProgressSpinAttack) {
+      // Follow sculpted martial anticipation -> whip-spin -> settle squarely facing target
+      spinWasActive = false;
+      spinAngularVel = 0;
+      spinYAccum = rootRotY;
+      spinSettleTarget = Math.round(rootRotY / (Math.PI * 2)) * (Math.PI * 2);
+      hips.rotation.y = rootRotY;
+    } else if (isContinuousSpin) {
+      if (!spinWasActive) {
+        spinDirLocked = turnLean < -0.1 ? -1 : 1;
+        spinWasActive = true;
+      }
+      const targetSpinSpeed =
+        state === 'spiral_flight'
+          ? ENGINE_TUNING_100.spiralAscentSpinSpeed * 0.85
+          : state === 'aerial_spin' || state === 'triple_jump'
+            ? 9.6
+            : state === 'double_jump'
+              ? 8.8
+              : 10.4;
+      spinAngularVel = THREE.MathUtils.damp(spinAngularVel, targetSpinSpeed * spinDirLocked, 11, dt);
+      spinYAccum += spinAngularVel * dt;
+      hips.rotation.y = spinYAccum;
     } else {
-      hips.rotation.y = THREE.MathUtils.damp(wrapPI(hips.rotation.y), rootRotY + (ragdollOffset ? ragdollOffset.yaw : 0), 16, dt);
+      if (spinWasActive) {
+        const twoPi = Math.PI * 2;
+        const turns = spinYAccum / twoPi;
+        const frac = turns - Math.floor(turns);
+        spinSettleTarget =
+          spinDirLocked > 0
+            ? (frac > 0.15 ? Math.ceil(turns) : Math.floor(turns)) * twoPi
+            : (frac < 0.85 ? Math.floor(turns) : Math.ceil(turns)) * twoPi;
+        spinWasActive = false;
+      }
+      spinAngularVel = THREE.MathUtils.damp(spinAngularVel, 0, 12, dt);
+      const targetY = spinSettleTarget + (ragdollOffset ? ragdollOffset.yaw : 0);
+      spinYAccum = THREE.MathUtils.damp(spinYAccum, targetY, 13, dt);
+      if (Math.abs(spinYAccum - targetY) < 0.002) {
+        spinYAccum = 0;
+        spinSettleTarget = 0;
+      }
+      hips.rotation.y = spinYAccum;
     }
     spine.rotation.x = THREE.MathUtils.damp(spine.rotation.x, spineX, effLambda, dt);
-    if (combatLayer?.style === 'staff_spin') {
-      spine.rotation.y = spineY % (Math.PI * 2);
-    } else {
-      spine.rotation.y = THREE.MathUtils.damp(wrapPI(spine.rotation.y), spineY, effLambda, dt);
-    }
+    spine.rotation.y = THREE.MathUtils.damp(
+      wrapPI(spine.rotation.y),
+      wrapPI(spineY),
+      effLambda,
+      dt,
+    );
     if (state !== 'hit' && state !== 'hit_reaction' && state !== 'stagger' && state !== 'stun') {
       head.rotation.x = THREE.MathUtils.damp(head.rotation.x, headXTarget, effLambda, dt);
     } else if (ragdollOffset) {
@@ -1982,11 +2026,19 @@ export function createHeroRig(
     setStealth,
     setTeamRingColor,
     setLodTier: (tier: 'high' | 'medium' | 'low') => {
+      if (lodTier === tier) return;
       lodTier = tier;
       const showFine = tier === 'high';
       const showMed = tier !== 'low';
-      contactShadow.visible = showMed;
+      contactShadow.visible = showFine;
       teamRing.visible = showMed && teamRingMat.color.getHex() !== 0;
+      evoRing.visible = showFine && currentEvolutionTier >= 2;
+      backSlot.visible = showMed;
+      tailSlot.visible = showFine;
+      leftArm.pauldronSlot.visible = showMed;
+      rightArm.pauldronSlot.visible = showMed;
+      capePivot.visible = showMed && currentAppearance.capeEnabled;
+      offhandSocket.visible = showMed;
       for (let i = 0; i < animWeaponOrbits.length; i++) animWeaponOrbits[i].visible = showFine;
       for (let i = 0; i < animWeaponRunes.length; i++) animWeaponRunes[i].visible = showFine;
     },

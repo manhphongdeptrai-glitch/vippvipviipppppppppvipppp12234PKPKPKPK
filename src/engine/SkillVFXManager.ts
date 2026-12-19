@@ -83,10 +83,10 @@ export class SkillVFXBudgetManager {
 
   public updateFpsSample(fps: number) {
     if (fps <= 0) return;
-    if (fps < 24) {
-      this.adaptiveScale = Math.max(0.45, this.adaptiveScale - 0.12);
-    } else if (fps > 48) {
-      this.adaptiveScale = Math.min(1.0, this.adaptiveScale + 0.05);
+    if (fps < 75) {
+      this.adaptiveScale = Math.max(0.35, this.adaptiveScale - 0.14);
+    } else if (fps > 95) {
+      this.adaptiveScale = Math.min(1.0, this.adaptiveScale + 0.06);
     }
   }
 

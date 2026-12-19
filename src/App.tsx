@@ -15,6 +15,9 @@ import {
   Grid,
   Heart,
   Map as MapIcon,
+  MessageSquare,
+  Mic,
+  MicOff,
   RotateCcw,
   ScrollText,
   Shield,
@@ -33,6 +36,7 @@ import {
 } from 'lucide-react';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
 import { BossCodexModal } from './components/BossCodexModal';
+import { DialogueDirectorModal } from './components/DialogueDirectorModal';
 import { EquipmentDrawer } from './components/EquipmentDrawer';
 import { MinimapRadar } from './components/MinimapRadar';
 import { MovementGodModal } from './components/MovementGodModal';
@@ -44,10 +48,13 @@ import { StudioInspectorModal } from './components/StudioInspectorModal';
 import { UpgradeStudioModal } from './components/UpgradeStudioModal';
 import { DEFAULT_APPEARANCE, INITIAL_INVENTORY, INITIAL_QUESTS } from './data/gameData';
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS } from './engine/AudioTypes';
+import type { DialogueSubtitleItem } from './engine/BattleDialogueDirector';
 import { CHARACTER_DATABASE } from './engine/CharacterDatabase';
+import { getEvolutionTier } from './engine/EvolutionDatabase';
 import { loadRpgSaveState, PlayerRpgSaveState } from './engine/SaveSystem';
 import { GameEngine } from './engine/GameEngine';
 import { BattlefieldMapId } from './engine/MapManager';
+import type { VideoExportStatus } from './engine/VideoExportEngine';
 import {
   DEFAULT_MOVEMENT_KEYBINDS,
   MOVEMENT_CATEGORIES,
@@ -93,6 +100,14 @@ const WEATHER_LABELS: Record<WeatherMode, string> = {
   storm: 'Sấm Chớp',
   eclipse: 'Huyết Nguyệt',
 };
+
+function formatCombatStat(value: number): string {
+  const n = Math.round(value);
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)} Tỷ`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} Tr`;
+  if (n >= 1_000) return n.toLocaleString('vi-VN');
+  return String(n);
+}
 
 const INITIAL_CHAR = CHARACTER_DATABASE[0];
 
@@ -219,6 +234,7 @@ const INITIAL_HUD: HudSnapshot = {
   capturedTowersTeamB: 0,
   destroyedStructuresCount: 0,
   activeTacticName: 'Bao Vây Tứ Hướng',
+  overheadTags: [],
 };
 
 function formatDuration(sec: number): string {
@@ -291,6 +307,7 @@ function GameAppInner() {
     autoBattle: initialSave.settings.autoBattle,
   }));
   const [floatingDmgs, setFloatingDmgs] = useState<FloatingDamage[]>([]);
+  const pendingFloatingDmgsRef = useRef<FloatingDamage[]>([]);
   const [speechBubbles, setSpeechBubbles] = useState<SpeechBubble[]>([]);
   const [appearance, setAppearance] = useState<HeroAppearance>(DEFAULT_APPEARANCE);
   const [inventory, setInventory] = useState<InventoryItem[]>(() => {
@@ -304,13 +321,25 @@ function GameAppInner() {
   const [quests, setQuests] = useState<QuestItem[]>(INITIAL_QUESTS);
 
   const [quality, setQuality] = useState<GraphicsQuality>(initialSave.settings.quality || 'high');
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(initialSave.settings.timeOfDay || 'day');
   const [muted, setMuted] = useState(false);
+  const [commentatorEnabled, setCommentatorEnabled] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem('omega_commentator_settings_v1');
+      if (!raw) return true;
+      const parsed = JSON.parse(raw) as { enabled?: boolean };
+      return parsed.enabled !== false;
+    } catch {
+      return true;
+    }
+  });
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [webglLost, setWebglLost] = useState(false);
 
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [videoProgress, setVideoProgress] = useState<VideoExportStatus | null>(null);
 
   const [openModal, setOpenModal] = useState<
     | 'none'
@@ -322,10 +351,12 @@ function GameAppInner() {
     | 'skills'
     | 'movement'
     | 'audio'
+    | 'dialogue'
     | 'bosses'
     | 'scenarios'
     | 'studio'
   >('none');
+  const [battleSub, setBattleSub] = useState<DialogueSubtitleItem | null>(null);
   const [rpgSave, setRpgSave] = useState<PlayerRpgSaveState>(() => initialSave);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(
     initialSave.settings.audioSettings || DEFAULT_AUDIO_SETTINGS,
@@ -354,10 +385,17 @@ function GameAppInner() {
     if (!mount) return;
 
     const engine = new GameEngine(mount, DEFAULT_APPEARANCE, {
-      onHudUpdate: (snapshot) => setHud(snapshot),
+      onHudUpdate: (snapshot) => {
+        setHud(snapshot);
+        if (snapshot.quality) {
+          setQuality((prev) => (prev === snapshot.quality ? prev : snapshot.quality!));
+        }
+      },
       onFloatingDamage: (dmg) => {
-        if (!/^[+-]?\d+$/.test(String(dmg.amount).trim())) return;
-        setFloatingDmgs((prev) => [...prev.slice(-18), dmg]);
+        if (!/^[+-]?[\d.,]+$/.test(String(dmg.amount).trim())) return;
+        const q = pendingFloatingDmgsRef.current;
+        if (q.length >= 28) q.shift();
+        q.push(dmg);
       },
       onSpeechBubbles: () => setSpeechBubbles([]),
       onEnemyDefeated: (kind, xp, gold, name) => {
@@ -380,6 +418,7 @@ function GameAppInner() {
     });
 
     engineRef.current = engine;
+    engine.setOnBattleDialogueSubtitle((sub) => setBattleSub(sub));
     setRpgSave({ ...engine.getRpgSaveState() });
     setSceneNodes(engine.getSceneSummary());
 
@@ -390,13 +429,26 @@ function GameAppInner() {
   }, [showToast]);
 
   useEffect(() => {
-    if (floatingDmgs.length === 0) return;
     const id = window.setInterval(() => {
+      const pending = pendingFloatingDmgsRef.current;
       const now = performance.now();
-      setFloatingDmgs((prev) => prev.filter((d) => now - d.createdAt < 950));
-    }, 150);
+      if (pending.length > 0) {
+        const batch = pending.splice(0, pending.length);
+        setFloatingDmgs((prev) => {
+          const alive = prev.filter((d) => now - d.createdAt < 900);
+          const merged = alive.concat(batch);
+          return merged.length > 28 ? merged.slice(merged.length - 28) : merged;
+        });
+      } else {
+        setFloatingDmgs((prev) => {
+          if (prev.length === 0) return prev;
+          const next = prev.filter((d) => now - d.createdAt < 900);
+          return next.length === prev.length ? prev : next;
+        });
+      }
+    }, 55);
     return () => window.clearInterval(id);
-  }, [floatingDmgs.length]);
+  }, []);
 
   useEffect(() => {
     if (!recording) return;
@@ -451,12 +503,17 @@ function GameAppInner() {
     if (recording) {
       api.stopSyncedRecording();
       setRecording(false);
+      setVideoProgress(null);
       return;
     }
 
     const started = api.startSyncedRecording({
+      onProgress: (status) => {
+        setVideoProgress(status);
+      },
       onFinished: (blob, filename, status) => {
         setRecording(false);
+        setVideoProgress(null);
         if (blob.size > 0) {
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -466,13 +523,18 @@ function GameAppInner() {
           a.click();
           document.body.removeChild(a);
           window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+          const modeNote =
+            status.modeUsed === 'offline_webcodecs'
+              ? `${status.framesEncoded} frames · ${status.targetFps} FPS · ${status.codec}`
+              : `Drift ${status.avDriftMs} ms`;
           showToast(
-            `Đã xuất ${filename} (${status.estimatedSizeMb} MB · Drift ${status.avDriftMs} ms)!`,
+            `Đã xuất ${filename} (${status.estimatedSizeMb} MB · ${modeNote})!`,
           );
         }
       },
       onError: (msg) => {
         setRecording(false);
+        setVideoProgress(null);
         showToast(msg);
       },
     });
@@ -480,9 +542,16 @@ function GameAppInner() {
     if (started) {
       setRecording(true);
       const st = api.getVideoStatus();
-      showToast(
-        `Đang quay đồng bộ A/V (${st.resolutionLabel} · ${st.targetFps}fps · ${st.audioTracks} audio track) — Nhấn Dừng để lưu!`,
-      );
+      setVideoProgress(st);
+      if (st.modeUsed === 'offline_webcodecs') {
+        showToast(
+          `Đang kết xuất Offline (${st.resolutionLabel} · ${st.targetFps}fps · WebCodecs) — Vui lòng chờ hoàn tất!`,
+        );
+      } else {
+        showToast(
+          `Đang quay dự phòng MediaRecorder (${st.resolutionLabel} · ${st.targetFps}fps · ${st.audioTracks} audio track) — Nhấn Dừng để lưu!`,
+        );
+      }
     }
   }, [recording, showToast]);
 
@@ -592,6 +661,7 @@ function GameAppInner() {
   const targetPct = hud.targetFrame
     ? Math.max(0, Math.min(100, (hud.targetFrame.hp / Math.max(1, hud.targetFrame.maxHp)) * 100))
     : 0;
+  const playerEvo = getEvolutionTier(hud.playerEvolutionTier ?? 1);
 
   const hpPotCount = inventory.find((i) => i.id === 'pot-hp')?.quantity ?? 0;
   const mpPotCount = inventory.find((i) => i.id === 'pot-mp')?.quantity ?? 0;
@@ -641,7 +711,10 @@ function GameAppInner() {
                     </span>
                     <span className="text-[11px] font-bold text-[#f3d58a] truncate">{slot.name}</span>
                   </div>
-                  <div className="text-[9px] text-[#cbb88f] truncate">{slot.charClass}</div>
+                  <div className="text-[9px] text-[#cbb88f] truncate">
+                    {slot.charClass}
+                    {slot.evolutionTier ? ` · Bậc ${slot.evolutionTier} ${slot.rankName || ''}` : ''}
+                  </div>
                 </div>
 
                 <button
@@ -667,9 +740,32 @@ function GameAppInner() {
         </div>
       )}
 
-      {/* Projected 3D Floating Damage & Vietnamese Combat Speech Bubbles */}
+      {/* Projected 3D Overhead Rank Tags & Floating Damage Numbers */}
       {hud.cameraMode !== 'multistream' && (
         <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
+          {hud.overheadTags?.map((tag) => (
+            <div
+              key={tag.id}
+              className="absolute -translate-x-1/2 -translate-y-full flex flex-col items-center select-none whitespace-nowrap"
+              style={{ left: tag.x, top: tag.y }}
+            >
+              <div
+                className="flex items-center gap-1 px-1.5 py-[1px] rounded bg-[#0c0a08]/85 border text-[9px] leading-tight shadow"
+                style={{ borderColor: tag.isPlayer ? '#fde047' : tag.badgeColor }}
+              >
+                <span className="font-bold uppercase tracking-tight" style={{ color: tag.badgeColor }}>
+                  Bậc {tag.tier} · {tag.rankName}
+                </span>
+                <span
+                  className={`font-semibold max-w-[92px] truncate ${
+                    tag.isPlayer ? 'text-[#fef08a]' : tag.team === 'teamA' ? 'text-sky-200' : 'text-rose-200'
+                  }`}
+                >
+                  {tag.name}
+                </span>
+              </div>
+            </div>
+          ))}
           {floatingDmgs.map((d) => {
             const bloodCls =
               d.kind === 'crit'
@@ -709,8 +805,11 @@ function GameAppInner() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="font-display font-bold text-sm text-[#f3d58a] truncate">{hud.characterName}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-purple-500/25 border border-purple-300/60 text-[9px] font-bold text-purple-200 shrink-0">
-                      Evo {hud.playerEvolutionTier}/7
+                    <span
+                      className="px-1.5 py-0.5 rounded bg-[#14100b]/90 border text-[9px] font-bold shrink-0"
+                      style={{ borderColor: playerEvo.badgeColor, color: playerEvo.badgeColor }}
+                    >
+                      Bậc {playerEvo.tier} · {playerEvo.nameVi}
                     </span>
                     {hud.playerImmortal && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-300/70 text-[9px] font-extrabold text-amber-200 shrink-0">
@@ -779,9 +878,9 @@ function GameAppInner() {
             <div className="mt-2.5 space-y-1.5">
               <div>
                 <div className="flex justify-between text-[11px] font-mono-tabular text-[#efe6cf] mb-0.5">
-                  <span>Sinh lực (+{hud.regenPerSec}/s)</span>
+                  <span>Sinh lực (+{formatCombatStat(hud.regenPerSec)}/s)</span>
                   <span>
-                    {hud.hp} / {hud.maxHp}
+                    {formatCombatStat(hud.hp)} / {formatCombatStat(hud.maxHp)}
                   </span>
                 </div>
                 <div className="h-2.5 w-full rounded-sm sro-groove overflow-hidden">
@@ -827,7 +926,7 @@ function GameAppInner() {
                 </span>
               </div>
               <div className="flex items-center justify-between font-mono-tabular text-[#a99a7c]">
-                <span>ATK {hud.attackPower} · Đại lục 7km</span>
+                <span>ATK {formatCombatStat(hud.attackPower)} · Đại lục 7km</span>
                 <span className="text-emerald-300 font-bold">
                   {hud.fps} FPS · ~{hud.capacityFps ?? 285} cap ({hud.frameTimeMs ?? 3.5}ms)
                 </span>
@@ -908,7 +1007,11 @@ function GameAppInner() {
                 {recording ? (
                   <>
                     <Square className="w-3 h-3 fill-current" />
-                    <span className="font-mono-tabular">Dừng ({formatDuration(recordSeconds)})</span>
+                    <span className="font-mono-tabular">
+                      {videoProgress?.modeUsed === 'offline_webcodecs'
+                        ? `Xuất ${videoProgress.progressPct}%`
+                        : `Dừng (${formatDuration(recordSeconds)})`}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -963,7 +1066,7 @@ function GameAppInner() {
             </div>
 
             {hud.battlefieldHazardWarning && (
-              <div className="sro-panel rounded-md px-3.5 py-1 border border-rose-400/80 bg-[#321014]/95 text-xs font-extrabold text-rose-200 animate-pulse">
+              <div className="sro-panel rounded-md px-3.5 py-1 border border-rose-400/80 bg-[#321014]/95 text-xs font-extrabold text-rose-200">
                 {hud.battlefieldHazardWarning}
               </div>
             )}
@@ -1089,7 +1192,7 @@ function GameAppInner() {
                 </div>
                 <div className="mt-1 flex justify-between text-[11px] font-mono-tabular text-[#cbb88f]">
                   <span>
-                    {hud.boss.hp.toLocaleString('vi-VN')} / {hud.boss.maxHp.toLocaleString('vi-VN')}
+                    {formatCombatStat(hud.boss.hp)} / {formatCombatStat(hud.boss.maxHp)}
                   </span>
                   <span>
                     {hud.boss.category ? `${hud.boss.category} · ` : ''}
@@ -1120,6 +1223,17 @@ function GameAppInner() {
                       <span className="font-display text-xs font-bold text-[#f3d58a] truncate">
                         {hud.targetFrame.name}
                       </span>
+                      {hud.targetFrame.evolutionTier && (
+                        <span
+                          className="px-1 py-0.5 rounded bg-[#14100b]/90 border text-[9px] font-bold shrink-0"
+                          style={{
+                            borderColor: hud.targetFrame.rankColor || '#c8a55b',
+                            color: hud.targetFrame.rankColor || '#f3d58a',
+                          }}
+                        >
+                          Bậc {hud.targetFrame.evolutionTier} · {hud.targetFrame.rankName}
+                        </span>
+                      )}
                     </div>
                     <span className="text-[10px] text-[#b9aa8a] shrink-0">{hud.targetFrame.subtitle}</span>
                   </div>
@@ -1128,7 +1242,7 @@ function GameAppInner() {
                   </div>
                   <div className="mt-0.5 flex justify-between text-[10px] font-mono-tabular text-[#cbb88f]">
                     <span>
-                      {hud.targetFrame.hp} / {hud.targetFrame.maxHp}
+                      {formatCombatStat(hud.targetFrame.hp)} / {formatCombatStat(hud.targetFrame.maxHp)}
                     </span>
                     <span>{Math.round(targetPct)}%</span>
                   </div>
@@ -1283,6 +1397,36 @@ function GameAppInner() {
               >
                 {muted ? <VolumeX className="w-4 h-4 text-[#9f8f70]" /> : <Volume2 className="w-4 h-4 text-[#f3d58a]" />}
               </button>
+              <button
+                onClick={() => {
+                  const next = !commentatorEnabled;
+                  setCommentatorEnabled(next);
+                  engineRef.current?.setCommentatorEnabled(next);
+                  if (next) engineRef.current?.unlockAudio();
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
+                  commentatorEnabled
+                    ? 'border-amber-400/70 bg-[#2a1f10]/95 text-amber-200 hover:bg-[#3a2a14]'
+                    : 'border-[#8a7243]/60 bg-[#181410]/95 text-[#9f8f70] hover:bg-[#272018]'
+                }`}
+                aria-label={commentatorEnabled ? 'Tắt bình luận viên' : 'Bật bình luận viên'}
+                title={commentatorEnabled ? 'Bình luận viên Tiếng Việt đang BẬT (nhấn để tắt)' : 'Bình luận viên đang TẮT (nhấn để bật)'}
+              >
+                {commentatorEnabled ? <Mic className="w-3.5 h-3.5 text-amber-300" /> : <MicOff className="w-3.5 h-3.5 text-[#9f8f70]" />}
+                <span>BLV: {commentatorEnabled ? 'BẬT' : 'TẮT'}</span>
+              </button>
+              <button
+                onClick={() => {
+                  engineRef.current?.unlockAudio();
+                  if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
+                  setOpenModal((m) => (m === 'dialogue' ? 'none' : 'dialogue'));
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-rose-500/60 bg-[#2a1216]/95 hover:bg-[#3c1920] text-[11px] font-bold text-rose-200 transition-colors whitespace-nowrap"
+                title="Đạo Diễn Hội Thoại Chiến Trường AI (21.500+ câu · 50 giọng Nam/Nữ · TEST 01–12)"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-rose-300" />
+                <span>Thoại 21.5K</span>
+              </button>
             </div>
 
             {/* Compact Live Audio Director Readout */}
@@ -1294,7 +1438,7 @@ function GameAppInner() {
               }}
               className={`sro-panel rounded-md px-2.5 py-1 text-right border transition-colors ${
                 !hud.audioUnlocked && !muted
-                  ? 'border-amber-400/80 bg-[#2a1d0f]/95 text-amber-200 animate-pulse'
+                  ? 'border-amber-400/80 bg-[#2a1d0f]/95 text-amber-200'
                   : 'border-[#8a7243]/60 bg-[#14100b]/90 text-[#d5c39c] hover:border-[#c8a55b]'
               }`}
             >
@@ -1411,12 +1555,12 @@ function GameAppInner() {
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1">
-                {SUPERMAN_10_SKILLS.map((sk, idx) => {
+                {SUPERMAN_10_SKILLS.filter((sk) => sk.id !== 'FLASH_BLINK').map((sk, idx) => {
                   const catIdx = MOVEMENT_CATEGORIES.findIndex((c) => c.id === sk.category);
                   const cd = catIdx >= 0 ? hud.movementCooldowns[catIdx] || 0 : 0;
                   const isActive =
                     (sk.id === 'HYPER_FLIGHT' && hud.isFlying) ||
-                    (sk.id === 'SUPER_DASH' && hud.speedKmh > 110);
+                    (sk.id === 'SUPER_DASH' && hud.speedKmh > 65);
                   return (
                     <button
                       key={sk.id}
@@ -1580,7 +1724,7 @@ function GameAppInner() {
                   onClick={() => engineRef.current?.triggerPrimaryAttack()}
                   className={`px-2.5 py-1.5 rounded border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                     hud.dodgeCounterReady
-                      ? 'bg-amber-500 text-slate-950 border-amber-200 animate-pulse'
+                      ? 'bg-amber-500 text-slate-950 border-amber-200'
                       : 'bg-[#231d16] hover:bg-[#332a20] border-[#8a7243]/80 text-[#f3d58a]'
                   }`}
                   title={`Vũ khí: ${hud.weaponStyleLabel}`}
@@ -1714,26 +1858,62 @@ function GameAppInner() {
                         ? 'Hoàng Hôn'
                         : 'Ban Đêm'}
                 </button>
-                <button
-                  onClick={() => {
-                    const order: GraphicsQuality[] = ['low', 'medium', 'high', 'ultra', 'cinematic'];
-                    const next = order[(order.indexOf(quality) + 1) % order.length];
-                    setQuality(next);
-                    engineRef.current?.setGraphicsQuality(next);
-                  }}
-                  className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#8a7243]/50 text-[#d5c39c] whitespace-nowrap"
-                >
-                  Đồ họa:{' '}
-                  {quality === 'cinematic'
-                    ? 'Điện Ảnh'
-                    : quality === 'ultra'
-                      ? 'Ultra'
-                      : quality === 'high'
-                        ? 'Cao'
-                        : quality === 'medium'
-                          ? 'Trung'
-                          : 'Thấp'}
-                </button>
+                <div className="relative">
+                  <button
+                    onClick={() => setQualityMenuOpen((v) => !v)}
+                    className="px-2 py-1 rounded bg-[#211b14] hover:bg-[#31281d] border border-[#c8a55b]/60 text-[#f3d58a] font-semibold whitespace-nowrap"
+                  >
+                    Đồ họa:{' '}
+                    {quality === 'cinematic'
+                      ? 'Điện Ảnh'
+                      : quality === 'ultra'
+                        ? 'Ultra'
+                        : quality === 'high'
+                          ? 'Cao'
+                          : quality === 'medium'
+                            ? 'Trung Bình'
+                            : 'Thấp'}
+                  </button>
+                  {qualityMenuOpen && (
+                    <div className="absolute bottom-full right-0 mb-1.5 w-48 rounded-lg border border-[#c8a55b]/75 bg-[#15110c]/95 shadow-2xl p-1.5 z-50 space-y-1">
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#b9aa8a] border-b border-[#8a7243]/35">
+                        Chọn Mức Đồ Họa (Cố Định)
+                      </div>
+                      {(
+                        [
+                          { id: 'low', label: 'Thấp (Low)', desc: 'Nhẹ nhất · Tắt bóng đổ & sương' },
+                          { id: 'medium', label: 'Trung Bình', desc: 'Cân bằng · Bóng cơ bản & mây' },
+                          { id: 'high', label: 'Cao (Khuyên Dùng)', desc: 'Bloom dịu · Bóng 1024px & IBL' },
+                          { id: 'ultra', label: 'Siêu Cao (Ultra)', desc: 'Sắc nét · Bóng 1536px & 30 Rig' },
+                          { id: 'cinematic', label: 'Điện Ảnh (4K)', desc: 'Cực đại · Bóng 2048px & HDR' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = quality === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            onClick={() => {
+                              setQuality(opt.id);
+                              engineRef.current?.setGraphicsQuality(opt.id);
+                              setQualityMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2 py-1.5 rounded transition-colors ${
+                              active
+                                ? 'bg-[#6b4d1b]/70 border border-[#f3d58a] text-[#fff2cc]'
+                                : 'hover:bg-[#2a2117] text-[#efe6cf] border border-transparent'
+                            }`}
+                          >
+                            <div className="text-[11px] font-bold flex items-center justify-between">
+                              <span>{opt.label}</span>
+                              {active && <span className="text-[9px] text-[#f3d58a]">ĐANG DÙNG</span>}
+                            </div>
+                            <div className="text-[9.5px] text-[#b9aa8a]">{opt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1924,7 +2104,47 @@ function GameAppInner() {
         }}
         onPreviewTest={(kind) => engineRef.current?.previewAudioTest(kind)}
         onPreviewSkill={(sig) => engineRef.current?.previewSkillSignature(sig)}
+        onLoadLibraryIndex={() =>
+          engineRef.current ? engineRef.current.getAudioBankIndex() : Promise.resolve(null)
+        }
+        onPreviewAsset={(id) =>
+          engineRef.current ? engineRef.current.previewLibraryAsset(id) : Promise.resolve(false)
+        }
       />
+
+      <DialogueDirectorModal
+        open={openModal === 'dialogue'}
+        director={engineRef.current?.dialogueDirector ?? null}
+        audioSettings={audioSettings}
+        onUpdateAudioSettings={(patch) => {
+          engineRef.current?.updateAudioSettings(patch);
+          if (engineRef.current) setAudioSettings(engineRef.current.getAudioSettings());
+        }}
+        onClose={() => setOpenModal('none')}
+      />
+
+      {battleSub && (
+        <div className="pointer-events-none fixed bottom-24 left-1/2 z-40 max-w-xl -translate-x-1/2 rounded-xl border border-rose-500/45 bg-[#120c10]/88 px-4 py-2 text-center shadow-2xl backdrop-blur-sm">
+          <div className="flex items-center justify-center gap-2 text-[10px] font-bold uppercase tracking-wider">
+            <span
+              className={
+                battleSub.role === 'boss'
+                  ? 'text-rose-400'
+                  : battleSub.role === 'player'
+                    ? 'text-amber-300'
+                    : battleSub.role === 'ally'
+                      ? 'text-sky-300'
+                      : 'text-orange-300'
+              }
+            >
+              {battleSub.speaker}
+            </span>
+            <span className="text-slate-400">· {battleSub.gender === 'female' ? 'Nữ' : 'Nam'} · {battleSub.personalityLabel}</span>
+            <span className="text-rose-300/90">[{battleSub.intensity}]</span>
+          </div>
+          <p className="mt-0.5 text-sm font-semibold text-white">&ldquo;{battleSub.text}&rdquo;</p>
+        </div>
+      )}
 
       <UpgradeStudioModal
         open={openModal === 'studio'}

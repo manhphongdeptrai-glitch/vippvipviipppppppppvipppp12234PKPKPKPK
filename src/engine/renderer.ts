@@ -42,6 +42,7 @@ export interface SkyAndLightingRig {
     uSunDir: { value: THREE.Vector3 };
     uSunColor: { value: THREE.Color };
     uTime: { value: number };
+    uFastMode: { value: number };
   };
   applyTimeOfDay: (tod: TimeOfDay) => void;
   applyMapTheme: (cfg: {
@@ -66,6 +67,15 @@ export interface SkyAndLightingRig {
   ) => void;
 }
 
+export interface AdaptivePerfBudget {
+  renderScale: number;
+  highHeroRigs: number;
+  mediumHeroRigs: number;
+  shadowInterval: number;
+  allowGodRays: boolean;
+  particleCapRatio: number;
+}
+
 export interface RenderPipeline {
   renderer: THREE.WebGLRenderer;
   composer: EffectComposer | null;
@@ -75,6 +85,11 @@ export interface RenderPipeline {
   setQuality: (quality: GraphicsQuality) => void;
   setVfxIntensity: (value: number) => void;
   getVfxIntensity: () => number;
+  recordFrameMs: (frameMs: number) => void;
+  getAdaptiveBudget: () => AdaptivePerfBudget;
+  isFastMode: () => boolean;
+  getMaxRenderDimension: () => number;
+  prepareOfflineSize: (targetW: number, targetH: number, camera: THREE.PerspectiveCamera) => { glW: number; glH: number };
   resize: (width: number, height: number, camera: THREE.PerspectiveCamera) => void;
   renderFrame: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void;
   renderMultiStreamViews: (scene: THREE.Scene, views: MultiStreamView[]) => void;
@@ -160,10 +175,15 @@ export function createRenderPipeline(
   const getTargetDpr = (quality: GraphicsQuality): number => {
     if (isSoftwareGl) return 1;
     const rawDpr = Math.max(1, window.devicePixelRatio || 1);
-    return quality === 'low' ? Math.min(rawDpr, 1.5) : Math.min(rawDpr, 2);
+    if (quality === 'low') return 0.85;
+    if (quality === 'medium') return 1.0;
+    if (quality === 'high') return Math.min(rawDpr, 1.35);
+    if (quality === 'ultra') return Math.min(rawDpr, 1.6);
+    return Math.min(rawDpr, 2.0);
   };
 
   const renderer = new THREE.WebGLRenderer({
+    alpha: false,
     antialias: false,
     powerPreference: 'high-performance',
     stencil: false,
@@ -195,9 +215,10 @@ export function createRenderPipeline(
     uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.4).normalize() },
     uSunColor: { value: new THREE.Color(0xfff1d6) },
     uTime: { value: 0 },
+    uFastMode: { value: 0 },
   };
 
-  const skyGeo = new THREE.SphereGeometry(4800, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(4800, 20, 12);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -217,6 +238,7 @@ export function createRenderPipeline(
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform float uTime;
+      uniform float uFastMode;
       varying vec3 vWorldDir;
 
       float hash(vec2 p) {
@@ -242,7 +264,7 @@ export function createRenderPipeline(
         col += uSunColor * pow(sunAmt, 12.0) * 0.35;
         col += uSunColor * smoothstep(0.9965, 0.9992, sunAmt) * 1.4;
 
-        if (dir.y > 0.04) {
+        if (uFastMode < 0.5 && dir.y > 0.04) {
           vec2 cloudUv = dir.xz / (dir.y + 0.18) * 1.6 + vec2(uTime * 0.012, uTime * 0.006);
           float c = noise(cloudUv) * 0.65 + noise(cloudUv * 2.4) * 0.35;
           float cloudMask = smoothstep(0.55, 0.85, c) * smoothstep(0.04, 0.25, dir.y);
@@ -343,6 +365,12 @@ export function createRenderPipeline(
   let thunderTimer = 4.5;
   let thunderFlash = 0;
 
+  const syncAtmosphereForQuality = (quality: GraphicsQuality) => {
+    const isLow = quality === 'low' || isSoftwareGl;
+    weatherInst.visible = !isLow;
+    godRaysGroup.visible = !isLow && weatherMode !== 'storm';
+  };
+
   const applyWeatherVisuals = () => {
     if (weatherMode === 'clear') {
       skyUniforms.uTopColor.value.setHex(baseTopHex);
@@ -354,7 +382,7 @@ export function createRenderPipeline(
       sunLight.color.setHex(baseSunColorHex);
       sunLight.intensity = baseSunIntensity;
       hemiLight.intensity = baseHemiIntensity;
-      godRaysGroup.visible = true;
+      godRaysGroup.visible = currentQuality !== 'low' && !isSoftwareGl;
       rayMat.color.setHex(baseSunColorHex);
       rayMat.opacity = 0.065;
       weatherMat.color.setHex(0xfde68a);
@@ -369,7 +397,7 @@ export function createRenderPipeline(
       sunLight.color.setHex(0xff9d5c);
       sunLight.intensity = baseSunIntensity * 0.85;
       hemiLight.intensity = baseHemiIntensity * 0.82;
-      godRaysGroup.visible = true;
+      godRaysGroup.visible = currentQuality !== 'low' && !isSoftwareGl;
       rayMat.color.setHex(0xff8c42);
       rayMat.opacity = 0.045;
       weatherMat.color.setHex(0xff7b39);
@@ -398,7 +426,7 @@ export function createRenderPipeline(
       sunLight.color.setHex(0xfb7185);
       sunLight.intensity = baseSunIntensity * 0.72;
       hemiLight.intensity = baseHemiIntensity * 0.7;
-      godRaysGroup.visible = true;
+      godRaysGroup.visible = currentQuality !== 'low' && !isSoftwareGl;
       rayMat.color.setHex(0xf43f5e);
       rayMat.opacity = 0.07;
       weatherMat.color.setHex(0xe879f9);
@@ -488,14 +516,15 @@ export function createRenderPipeline(
       }
     }
 
-    // Update weather particle field centered around camera/focus (throttled every 2nd frame for high FPS)
+    // Update weather particle field centered around camera/focus (throttled every 4th frame)
     if (!weatherInst.visible) return;
     shadowFrameCounter = (shadowFrameCounter + 1) & 1023;
-    if ((shadowFrameCounter & 1) !== 0) return;
+    if ((shadowFrameCounter & 3) !== 0) return;
 
     const isRain = weatherMode === 'storm';
     const isAsh = weatherMode === 'ash';
-    const count = weatherMode === 'clear' ? 28 : currentQuality === 'medium' ? 60 : WEATHER_PARTICLE_COUNT;
+    const baseCount = weatherMode === 'clear' ? 24 : currentQuality === 'medium' ? 54 : WEATHER_PARTICLE_COUNT;
+    const count = Math.max(8, Math.round(baseCount * adaptiveBudget.particleCapRatio));
     weatherInst.count = count;
 
     for (let i = 0; i < count; i++) {
@@ -537,6 +566,17 @@ export function createRenderPipeline(
   let currentQuality: GraphicsQuality = 'high';
   let shadowFrameCounter = 0;
 
+  // Deterministic Preset Budget per GraphicsQuality (NEVER oscillates at runtime!)
+  const adaptiveBudget: AdaptivePerfBudget = {
+    renderScale: 1.0,
+    highHeroRigs: 22,
+    mediumHeroRigs: 8,
+    shadowInterval: 10,
+    allowGodRays: true,
+    particleCapRatio: 1.0,
+  };
+  let ewmaFrameMs = 8.0;
+
   const syncBloomStrength = () => {
     if (!bloomPass) return;
     const baseStrength =
@@ -572,7 +612,7 @@ export function createRenderPipeline(
   const syncResolution = (w: number, h: number) => {
     const safeW = Math.max(1, Math.round(w));
     const safeH = Math.max(1, Math.round(h));
-    const dpr = getTargetDpr(currentQuality);
+    const dpr = isSoftwareGl ? 1 : getTargetDpr(currentQuality);
     renderer.setPixelRatio(dpr);
     renderer.setSize(safeW, safeH, false);
     if (composer) {
@@ -582,13 +622,35 @@ export function createRenderPipeline(
     }
   };
 
+  const applyQualityCapabilities = (quality: GraphicsQuality) => {
+    const allowEnv = quality !== 'low' && !isSoftwareGl;
+    scene.environment = allowEnv ? envRT.texture : null;
+    skyUniforms.uFastMode.value = quality === 'low' ? 1 : 0;
+  };
+
+  const recordFrameMs = (frameMs: number) => {
+    if (isSoftwareGl || frameMs <= 0 || frameMs > 250) return;
+    // Track telemetry only — NEVER mutate render resolution, bloom, shadows, or hero rigs dynamically!
+    ewmaFrameMs = ewmaFrameMs * 0.85 + frameMs * 0.15;
+  };
+
+  const getAdaptiveBudget = (): AdaptivePerfBudget => adaptiveBudget;
+  const isFastMode = (): boolean => currentQuality === 'low';
+
   const setQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
+    adaptiveBudget.renderScale = 1.0;
+
     if (isSoftwareGl) {
       renderer.setPixelRatio(1);
       renderer.shadowMap.enabled = false;
       bloomEnabled = false;
-      weatherInst.visible = false;
+      adaptiveBudget.allowGodRays = false;
+      adaptiveBudget.particleCapRatio = 0.5;
+      adaptiveBudget.highHeroRigs = 10;
+      adaptiveBudget.mediumHeroRigs = 12;
+      syncAtmosphereForQuality(quality);
+      applyQualityCapabilities(quality);
       syncResolution(mount.clientWidth, mount.clientHeight);
       return;
     }
@@ -598,9 +660,13 @@ export function createRenderPipeline(
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFShadowMap;
       sunLight.castShadow = true;
-      sunLight.shadow.mapSize.set(1536, 1536);
+      sunLight.shadow.mapSize.set(2048, 2048);
       bloomEnabled = true;
-      weatherInst.visible = true;
+      adaptiveBudget.allowGodRays = true;
+      adaptiveBudget.particleCapRatio = 1.0;
+      adaptiveBudget.shadowInterval = 4;
+      adaptiveBudget.highHeroRigs = 30;
+      adaptiveBudget.mediumHeroRigs = 0;
       if (bloomPass) {
         bloomPass.radius = ENGINE_TUNING_100.bloomRadius.cinematic;
         bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.cinematic;
@@ -611,41 +677,103 @@ export function createRenderPipeline(
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFShadowMap;
       sunLight.castShadow = true;
-      sunLight.shadow.mapSize.set(1024, 1024);
+      sunLight.shadow.mapSize.set(1536, 1536);
       bloomEnabled = true;
-      weatherInst.visible = true;
+      adaptiveBudget.allowGodRays = true;
+      adaptiveBudget.particleCapRatio = 1.0;
+      adaptiveBudget.shadowInterval = 6;
+      adaptiveBudget.highHeroRigs = 30;
+      adaptiveBudget.mediumHeroRigs = 0;
       if (bloomPass) {
         bloomPass.radius = ENGINE_TUNING_100.bloomRadius.ultra;
         bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.ultra;
       }
       syncBloomStrength();
     } else if (quality === 'high') {
-      // High-FPS esports pipeline: direct ACES render (no fullscreen EffectComposer) + lightweight 512px shadows
+      ensureComposer();
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      sunLight.castShadow = true;
+      sunLight.shadow.mapSize.set(1024, 1024);
+      bloomEnabled = true;
+      adaptiveBudget.allowGodRays = true;
+      adaptiveBudget.particleCapRatio = 1.0;
+      adaptiveBudget.shadowInterval = 10;
+      adaptiveBudget.highHeroRigs = 22;
+      adaptiveBudget.mediumHeroRigs = 8;
+      if (bloomPass) {
+        bloomPass.radius = ENGINE_TUNING_100.bloomRadius.high;
+        bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.high;
+      }
+      syncBloomStrength();
+    } else if (quality === 'medium') {
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.BasicShadowMap;
       sunLight.castShadow = true;
       sunLight.shadow.mapSize.set(512, 512);
       bloomEnabled = false;
-      weatherInst.visible = true;
-    } else if (quality === 'medium') {
-      renderer.shadowMap.enabled = false;
-      sunLight.castShadow = false;
-      bloomEnabled = false;
-      weatherInst.visible = true;
+      adaptiveBudget.allowGodRays = true;
+      adaptiveBudget.particleCapRatio = 0.72;
+      adaptiveBudget.shadowInterval = 16;
+      adaptiveBudget.highHeroRigs = 16;
+      adaptiveBudget.mediumHeroRigs = 14;
     } else {
-      // Low / Ultra-FPS 300Hz mode
+      // Low: fast, clean & rock-steady
       renderer.shadowMap.enabled = false;
       sunLight.castShadow = false;
       bloomEnabled = false;
-      weatherInst.visible = false;
-      godRaysGroup.visible = false;
+      adaptiveBudget.allowGodRays = false;
+      adaptiveBudget.particleCapRatio = 0.48;
+      adaptiveBudget.shadowInterval = 24;
+      adaptiveBudget.highHeroRigs = 12;
+      adaptiveBudget.mediumHeroRigs = 18;
     }
 
     if (sunLight.shadow.map) {
       sunLight.shadow.map.dispose();
       sunLight.shadow.map = null;
     }
+    renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled;
+    syncAtmosphereForQuality(quality);
+    applyQualityCapabilities(quality);
     syncResolution(mount.clientWidth, mount.clientHeight);
+  };
+
+  const getMaxRenderDimension = (): number => {
+    const caps = renderer.capabilities as unknown as {
+      maxTextureSize?: number;
+      maxRenderbufferSize?: number;
+    };
+    const gl = renderer.getContext();
+    let maxVp = 8192;
+    try {
+      const vpDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | number[] | null;
+      if (vpDims && vpDims[0]) maxVp = Math.min(vpDims[0], vpDims[1] || vpDims[0]);
+    } catch {
+      // Ignore query errors
+    }
+    return Math.max(1024, Math.min(caps.maxTextureSize || 8192, caps.maxRenderbufferSize || 8192, maxVp, 8192));
+  };
+
+  const prepareOfflineSize = (
+    targetW: number,
+    targetH: number,
+    cam: THREE.PerspectiveCamera,
+  ): { glW: number; glH: number } => {
+    const maxDim = getMaxRenderDimension();
+    const aspect = targetW / Math.max(1, targetH);
+    const glW = Math.max(2, Math.min(Math.round(targetW), maxDim));
+    const glH = Math.max(2, Math.round(glW / aspect));
+    cam.aspect = aspect;
+    cam.updateProjectionMatrix();
+    renderer.setPixelRatio(1);
+    renderer.setSize(glW, glH, false);
+    if (composer) {
+      composer.setPixelRatio(1);
+      composer.setSize(glW, glH);
+      bloomPass?.resolution.set(Math.max(1, Math.floor(glW / 2)), Math.max(1, Math.floor(glH / 2)));
+    }
+    return { glW, glH };
   };
 
   const resize = (w: number, h: number, cam: THREE.PerspectiveCamera) => {
@@ -659,7 +787,7 @@ export function createRenderPipeline(
   const renderFrame = (sc: THREE.Scene, cam: THREE.PerspectiveCamera) => {
     if (renderer.shadowMap.enabled) {
       shadowFrameCounter++;
-      if (shadowFrameCounter % 6 === 0) {
+      if (shadowFrameCounter % adaptiveBudget.shadowInterval === 0) {
         renderer.shadowMap.needsUpdate = true;
       }
     }
@@ -724,6 +852,11 @@ export function createRenderPipeline(
     setQuality,
     setVfxIntensity,
     getVfxIntensity,
+    recordFrameMs,
+    getAdaptiveBudget,
+    isFastMode,
+    getMaxRenderDimension,
+    prepareOfflineSize,
     resize,
     renderFrame,
     renderMultiStreamViews,

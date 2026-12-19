@@ -18,12 +18,22 @@ export type AudioDirectorState =
 export type AudioBusName =
   | 'master'
   | 'music'
+  | 'bass'
+  | 'kick'
   | 'dialogue'
+  | 'player_voice'
+  | 'ally_voice'
+  | 'enemy_voice'
+  | 'boss_voice'
+  | 'crowd_voice'
   | 'character'
+  | 'boss'
+  | 'movement'
   | 'weapons'
   | 'combat'
   | 'skills'
   | 'environment'
+  | 'weather'
   | 'ui'
   | 'cinematic';
 
@@ -33,9 +43,18 @@ export type AudioOutputMode = 'stereo' | 'binaural' | 'cinema';
 export interface AudioSettings {
   masterVolume: number;
   musicVolume: number;
+  bassVolume: number;
+  kickVolume: number;
   sfxVolume: number;
+  bossVolume: number;
   dialogueVolume: number;
+  playerVoiceVolume?: number;
+  allyVoiceVolume?: number;
+  enemyVoiceVolume?: number;
+  bossVoiceVolume?: number;
+  crowdVoiceVolume?: number;
   environmentVolume: number;
+  weatherVolume: number;
   combatVolume: number;
   spatialAudio: boolean;
   dynamicMusic: boolean;
@@ -46,15 +65,57 @@ export interface AudioSettings {
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterVolume: 0.85,
   musicVolume: 0.62,
+  bassVolume: 0.78,
+  kickVolume: 0.82,
   sfxVolume: 0.85,
+  bossVolume: 0.92,
   dialogueVolume: 0.9,
+  playerVoiceVolume: 0.92,
+  allyVoiceVolume: 0.82,
+  enemyVoiceVolume: 0.78,
+  bossVoiceVolume: 0.95,
+  crowdVoiceVolume: 0.64,
   environmentVolume: 0.68,
+  weatherVolume: 0.72,
   combatVolume: 0.88,
   spatialAudio: true,
   dynamicMusic: true,
   soundQuality: 'high',
   outputMode: 'binaural',
 };
+
+export type AudioEventId =
+  | 'CHARACTER_RUN_START'
+  | 'CHARACTER_FOOTSTEP'
+  | 'CHARACTER_JUMP'
+  | 'CHARACTER_DOUBLE_JUMP'
+  | 'CHARACTER_LAND'
+  | 'CHARACTER_HEAVY_LAND'
+  | 'CHARACTER_DASH'
+  | 'CHARACTER_TELEPORT'
+  | 'CHARACTER_FLIGHT_START'
+  | 'CHARACTER_FLIGHT_DIVE'
+  | 'CHARACTER_FLIGHT_SPIRAL'
+  | 'CHARACTER_ATTACK_LIGHT'
+  | 'CHARACTER_ATTACK_HEAVY'
+  | 'CHARACTER_PARRY'
+  | 'CHARACTER_CRIT'
+  | 'WEAPON_CLASH'
+  | 'BOSS_SPAWN'
+  | 'BOSS_ROAR'
+  | 'BOSS_STOMP'
+  | 'BOSS_ENRAGE'
+  | 'BOSS_ULTIMATE'
+  | 'BOSS_DEFEAT'
+  | 'SKILL_EXPLOSION'
+  | 'SKILL_MAGIC_FIRE'
+  | 'SKILL_MAGIC_ICE'
+  | 'SKILL_MAGIC_LIGHTNING'
+  | 'SKILL_MAGIC_VOID'
+  | 'WEATHER_THUNDER'
+  | 'WEATHER_STORM_PULSE'
+  | 'CINEMATIC_DROP'
+  | 'CINEMATIC_RISER';
 
 export type WeaponAudioEvent =
   | 'draw'

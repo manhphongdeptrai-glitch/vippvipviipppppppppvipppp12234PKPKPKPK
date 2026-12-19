@@ -87,54 +87,61 @@
 
 .dmg-pop-blood {
   font-family: 'Oxanium', system-ui, sans-serif;
-  font-weight: 900;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
-  line-height: 0.92;
-  letter-spacing: -0.025em;
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  -webkit-text-stroke: 2.5px #1e0306;
-  filter:
-    drop-shadow(0 3px 4px rgba(0, 0, 0, 0.95))
-    drop-shadow(0 0 12px rgba(220, 38, 38, 0.62));
-  animation: dmgBloodPop 920ms cubic-bezier(0.16, 0.9, 0.28, 1) forwards;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  text-shadow:
+    -1px -1px 0 #140305,
+    1px -1px 0 #140305,
+    -1px 1px 0 #140305,
+    1px 1px 0 #140305,
+    0 2px 4px rgba(0, 0, 0, 0.9);
+  animation: dmgBloodPop 860ms cubic-bezier(0.16, 0.9, 0.28, 1) forwards;
   will-change: transform, opacity;
 }
 
 .dmg-blood-crit {
-  font-size: clamp(46px, 5.5vw, 76px);
-  background-image: linear-gradient(180deg, #fff5d6 0%, #ff5e3a 28%, #dc2626 64%, #7f1d1d 100%);
-  filter:
-    drop-shadow(0 4px 6px rgba(0, 0, 0, 0.98))
-    drop-shadow(0 0 18px rgba(239, 68, 68, 0.85));
+  font-size: clamp(13px, 1.15vw, 17px);
+  color: #fde047;
+  text-shadow:
+    -1px -1px 0 #450a0a,
+    1px -1px 0 #450a0a,
+    -1px 1px 0 #450a0a,
+    1px 1px 0 #450a0a,
+    0 0 8px rgba(239, 68, 68, 0.85);
 }
 
 .dmg-blood-normal {
-  font-size: clamp(36px, 4.2vw, 56px);
-  background-image: linear-gradient(180deg, #ffe4e6 0%, #f87171 32%, #dc2626 68%, #7f1d1d 100%);
+  font-size: clamp(11px, 0.95vw, 14px);
+  color: #ff6b72;
 }
 
 .dmg-blood-magic {
-  font-size: clamp(40px, 4.6vw, 62px);
-  background-image: linear-gradient(180deg, #fbcfe8 0%, #fb7185 32%, #be123c 68%, #4c0519 100%);
+  font-size: clamp(12px, 1.0vw, 15px);
+  color: #f472b6;
 }
 
 .dmg-blood-heal {
-  font-size: clamp(38px, 4.3vw, 58px);
-  background-image: linear-gradient(180deg, #dcfce7 0%, #4ade80 42%, #15803d 100%);
-  -webkit-text-stroke: 2.2px #052e16;
-  filter:
-    drop-shadow(0 3px 5px rgba(0, 0, 0, 0.92))
-    drop-shadow(0 0 12px rgba(34, 197, 94, 0.55));
+  font-size: clamp(12px, 1.0vw, 15px);
+  color: #4ade80;
+  text-shadow:
+    -1px -1px 0 #052e16,
+    1px -1px 0 #052e16,
+    -1px 1px 0 #052e16,
+    1px 1px 0 #052e16,
+    0 0 6px rgba(34, 197, 94, 0.65);
 }
 
 .dmg-blood-boss {
-  font-size: clamp(44px, 5.1vw, 70px);
-  background-image: linear-gradient(180deg, #fecdd3 0%, #ff1f4b 30%, #b91c1c 68%, #450a0a 100%);
-  filter:
-    drop-shadow(0 4px 6px rgba(0, 0, 0, 0.98))
-    drop-shadow(0 0 16px rgba(185, 28, 28, 0.82));
+  font-size: clamp(13px, 1.15vw, 17px);
+  color: #fb7185;
+  text-shadow:
+    -1px -1px 0 #3b0712,
+    1px -1px 0 #3b0712,
+    -1px 1px 0 #3b0712,
+    1px 1px 0 #3b0712,
+    0 0 8px rgba(225, 29, 72, 0.8);
 }
 
 

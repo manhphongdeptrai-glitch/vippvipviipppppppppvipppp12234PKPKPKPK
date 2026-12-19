@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { RadarDot } from '../types/game';
 
 interface MinimapRadarProps {
@@ -10,7 +10,7 @@ interface MinimapRadarProps {
 
 const RADAR_SIZE = 128;
 
-export function MinimapRadar({ playerPos, camYaw, radarDots, mapName }: MinimapRadarProps) {
+export const MinimapRadar = memo(function MinimapRadar({ playerPos, camYaw, radarDots, mapName }: MinimapRadarProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [continentalZoom, setContinentalZoom] = useState(false);
   const radarRadiusM = continentalZoom ? 880 : 75;
@@ -189,4 +189,4 @@ export function MinimapRadar({ playerPos, camYaw, radarDots, mapName }: MinimapR
       </div>
     </button>
   );
-}
+});

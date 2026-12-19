@@ -27,6 +27,7 @@ import { FighterMovementState, MovementEngine, MovementStepInput } from './Movem
 import { SkillRegistry } from './SkillCore';
 import { SkillConfig, SkillEffectType, getCharacterSkills } from './SkillDatabase';
 import { SkillVFXManager } from './SkillVFXManager';
+import { SpatialEntry, SpatialHashGrid } from './SpatialHashGrid';
 import { TerrainSystem } from './terrain';
 import { AudioKind } from './types_bridge';
 import { ENGINE_TUNING_100 } from './UpgradeCatalog100';
@@ -218,6 +219,9 @@ export class CombatSystem {
   private readonly _hitZonePos = new THREE.Vector3();
   private skillVfx: SkillVFXManager | null = null;
   private movementEngine: MovementEngine | null = null;
+  private obstacleGrid: SpatialHashGrid<SolidObstacle> | null = null;
+  private readonly _airGrid = new SpatialHashGrid<FighterRuntime>(8);
+  private readonly _airQueryOut: SpatialEntry<FighterRuntime>[] = [];
   public readonly summons: SpiritSummon[] = [];
   public readonly summonGroup = new THREE.Group();
 
@@ -278,6 +282,10 @@ export class CombatSystem {
 
   public setMovementEngine(mgr: MovementEngine) {
     this.movementEngine = mgr;
+  }
+
+  public setObstacleGrid(grid: SpatialHashGrid<SolidObstacle> | null) {
+    this.obstacleGrid = grid;
   }
 
   public createFighterRuntime(
@@ -445,7 +453,7 @@ export class CombatSystem {
     else if (moveId === 'dash_slash') animStyle = wp.dashAnim;
     else if (moveId === 'spin_attack' || moveId === 'multi_dir_attack' || moveId === 'ultimate_movement_combo')
       animStyle = wp.spinAnim;
-    else if (moveId === 'backflip_attack' || moveId === 'aerial_evasion') animStyle = 'backflip';
+    else if (moveId === 'backflip_attack' || moveId === 'aerial_evasion') animStyle = wp.spinAnim;
     else if (moveId === 'side_dodge_strike') animStyle = comboStep % 2 === 0 ? 'sweep_right' : 'sweep_left';
     else if (moveId === 'aerial_combo') animStyle = wp.airComboAnims[(comboStep - 1) % 3];
     else if (moveId === 'dive_attack') animStyle = wp.diveAnim;
@@ -460,7 +468,7 @@ export class CombatSystem {
     else if (moveId === 'ground_slam') animStyle = 'ground_slam';
     else if (moveId === 'head_stomp') animStyle = 'flying_kick';
 
-    // Aim / Multi-directional facing
+    // Aim cleanly toward target / override direction so melee & aerial strikes actually connect
     if (dirOverride && (dirOverride.x * dirOverride.x + dirOverride.z * dirOverride.z > 0.01) && (move.isMultiDir || !targetPos)) {
       f.yaw = Math.atan2(dirOverride.x, dirOverride.z);
     } else if (targetPos) {
@@ -539,9 +547,7 @@ export class CombatSystem {
       f.grounded = false;
     } else if (moveId === 'flying_attack') {
       f.movement.isFlying = true;
-      f.movement.vx += fwdX * 14;
-      f.movement.vz += fwdZ * 14;
-      f.movement.vy = Math.max(f.movement.vy, 1.8);
+      f.movement.vy = Math.max(f.movement.vy, 2.4);
     } else if (moveId === 'dive_attack') {
       f.movement.isFlying = false;
       f.movement.vy = Math.min(f.movement.vy, -32);
@@ -596,10 +602,10 @@ export class CombatSystem {
       f.invulnTimer = Math.max(f.invulnTimer, 0.55);
       this.vfx.spawnAfterimage(f.pos.x, f.pos.y, f.pos.z, f.yaw, 0xfacc15);
     } else if (moveId === 'head_stomp') {
-      const targetH = targetPos ? Math.max(4, targetPos.y - f.pos.y) : 10;
-      f.movement.vy = THREE.MathUtils.clamp(targetH * 0.9 + 10, 12, 24);
-      f.movement.vx += fwdX * 26;
-      f.movement.vz += fwdZ * 26;
+      const targetH = targetPos ? Math.max(6, targetPos.y - f.pos.y) : 14;
+      f.movement.vy = THREE.MathUtils.clamp(targetH * 1.45 + 10, 14, 34);
+      f.movement.vx += fwdX * 18;
+      f.movement.vz += fwdZ * 18;
       f.movement.grounded = false;
       f.grounded = false;
       f.invulnTimer = Math.max(f.invulnTimer, 0.5);
@@ -1600,7 +1606,7 @@ export class CombatSystem {
     }
     if (f.berserkTimer > 0) {
       f.berserkTimer = Math.max(0, f.berserkTimer - dt);
-      if (Math.random() < 0.35) {
+      if (!lodOptions?.skipParticles && Math.random() < 0.35) {
         this.vfx.spawnBurst(f.pos.x, f.pos.y + 0.9, f.pos.z, 0xf97316, 1, 2.5, 0.65, 2);
       }
       if (f.berserkTimer <= 0) {
@@ -1617,7 +1623,7 @@ export class CombatSystem {
 
     if (f.transformTimer > 0) {
       f.transformTimer = Math.max(0, f.transformTimer - dt);
-      if (Math.random() < 0.4) {
+      if (!lodOptions?.skipParticles && Math.random() < 0.4) {
         const aCol = f.transformKind === 'dark' ? 0xa855f7 : f.transformKind === 'berserk' ? 0xf97316 : 0xfacc15;
         this.vfx.spawnBurst(f.pos.x, f.pos.y + 1.1, f.pos.z, aCol, 1, 3.2, 0.85, 2.5);
       }
@@ -1672,7 +1678,7 @@ export class CombatSystem {
           primaryOrbY = oy;
           primaryOrbZ = oz;
         }
-        if (Math.random() < 0.35) {
+        if (!lodOptions?.skipParticles && Math.random() < 0.35) {
           this.vfx.spawnBurst(ox, oy, oz, k === 1 ? 0x67e8f9 : orbColor, 1, 1.1, 0.58, 0);
         }
       }
@@ -1722,6 +1728,73 @@ export class CombatSystem {
       f.combatMoveTimer += dt;
       const dur = Math.max(0.08, f.combatMoveDuration);
       const progress = Math.min(1, f.combatMoveTimer / dur);
+
+      // Live 3D target tracking & aerial homing so airborne attacks lock onto targets instead of missing into thin air
+      const cmId = f.combatMove.id;
+      const isHomingMove =
+        f.combatMove.isAerial ||
+        !f.grounded ||
+        cmId === 'flying_attack' ||
+        cmId === 'aerial_combo' ||
+        cmId === 'air_chase' ||
+        cmId === 'dive_attack' ||
+        cmId === 'head_stomp' ||
+        cmId === 'dash_slash' ||
+        cmId === 'grapple_attack' ||
+        cmId === 'jump_attack';
+      if (isHomingMove && allTargets && allTargets.length > 0 && progress < 0.82) {
+        let liveTarget: DamageableTarget | null = null;
+        if (f.targetId) {
+          for (let i = 0; i < allTargets.length; i++) {
+            if (allTargets[i].id === f.targetId && !allTargets[i].dead) {
+              liveTarget = allTargets[i];
+              break;
+            }
+          }
+        }
+        if (!liveTarget) {
+          let bestDSq = 34 * 34;
+          for (let i = 0; i < allTargets.length; i++) {
+            const c = allTargets[i];
+            if (c.dead || c.team === f.team) continue;
+            const dSq = (c.pos.x - f.pos.x) ** 2 + (c.pos.z - f.pos.z) ** 2;
+            if (dSq < bestDSq) {
+              bestDSq = dSq;
+              liveTarget = c;
+            }
+          }
+          if (liveTarget) f.targetId = liveTarget.id;
+        }
+        if (liveTarget) {
+          const aimVec =
+            liveTarget.isBoss && liveTarget.hitboxes?.head.pos
+              ? liveTarget.hitboxes.head.pos
+              : liveTarget.pos;
+          f.pendingTargetPos.copy(aimVec);
+          const dx = aimVec.x - f.pos.x;
+          const dy = (liveTarget.isBoss ? aimVec.y : aimVec.y + 0.8) - f.pos.y;
+          const dz = aimVec.z - f.pos.z;
+          const hDist = Math.hypot(dx, dz);
+          if (hDist > 0.25) {
+            const desiredYaw = Math.atan2(dx, dz);
+            let dYaw = desiredYaw - f.yaw;
+            while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+            while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+            f.yaw += dYaw * (1 - Math.exp(-15 * dt));
+            const stopDist = liveTarget.isBoss ? liveTarget.radius + 1.8 : 2.1;
+            if (hDist > stopDist && hDist < 36) {
+              const chaseSpd = Math.min(34, Math.max(14, hDist * 3.0));
+              const blend = 1 - Math.exp(-9.5 * dt);
+              f.movement.vx = THREE.MathUtils.lerp(f.movement.vx, (dx / hDist) * chaseSpd, blend);
+              f.movement.vz = THREE.MathUtils.lerp(f.movement.vz, (dz / hDist) * chaseSpd, blend);
+            }
+            if (!f.grounded || f.movement.isFlying || cmId === 'air_chase' || cmId === 'head_stomp' || cmId === 'flying_attack') {
+              const targetVy = cmId === 'dive_attack' ? Math.min(-24, dy * 3.2) : THREE.MathUtils.clamp(dy * 3.4, -18, 22);
+              f.movement.vy = THREE.MathUtils.damp(f.movement.vy, targetVy, 8.0, dt);
+            }
+          }
+        }
+      }
 
       if (allTargets && applyDamageFn) {
         if (f.combatMove.id === 'overhead_flurry_5') {
@@ -1783,9 +1856,12 @@ export class CombatSystem {
     }
 
     // Hero-vs-Hero hits stay 0-knockback, while heavy Boss hits physically launch Heroes 8-20m WITHOUT silence lockout!
+    // NOTE: MovementEngine already integrates externalKnockVel (f.vel) every frame, so only integrate directly when solver is absent.
     if (f.knockSlideTimer > 0) {
-      f.pos.x += f.vel.x * dt;
-      f.pos.z += f.vel.z * dt;
+      if (!this.movementEngine) {
+        f.pos.x += f.vel.x * dt;
+        f.pos.z += f.vel.z * dt;
+      }
       f.vel.multiplyScalar(Math.exp(-2.8 * dt));
     } else if (ENGINE_TUNING_100.heroesImmuneToHitPhysics) {
       f.vel.set(0, 0, 0);
@@ -1799,6 +1875,7 @@ export class CombatSystem {
     if (f.afterimageTimer > 0) f.afterimageTimer -= dt;
     if (
       !f.dead &&
+      !lodOptions?.skipParticles &&
       f.afterimageTimer <= 0 &&
       ((f.pendingSkill && f.pendingSkill.slot > 1) ||
         f.movement.spiralTimer > 0 ||
@@ -1816,6 +1893,7 @@ export class CombatSystem {
     this._yawRef.yaw = f.yaw;
     const solver = this.movementEngine;
     let effectiveSpeedNorm = moveSpeedNorm;
+    let solvedTerrainY: number | null = null;
     if (solver) {
       const mRes = solver.stepFighterMovementPhysics(
         f.movement,
@@ -1834,7 +1912,9 @@ export class CombatSystem {
           berserk: f.berserkTimer > 0,
           speedScale: f.moveSpeed / 8.5,
         },
+        Boolean(lodOptions?.skipParticles),
       );
+      solvedTerrainY = mRes.terrainY;
       f.yaw = this._yawRef.yaw;
       f.velY = f.movement.vy;
       f.grounded = f.movement.grounded;
@@ -1898,7 +1978,7 @@ export class CombatSystem {
     }
 
     // Active Ragdoll Spring-Damper, Wall Bounce, Ground Slam & Recovery Solver
-    const groundY = this.terrain.getHeightAt(f.pos.x, f.pos.z);
+    const groundY = solvedTerrainY ?? this.terrain.getHeightAt(f.pos.x, f.pos.z);
     const ragRes = stepRagdollSolver(
       f.ragdoll,
       f.pos,
@@ -1908,22 +1988,27 @@ export class CombatSystem {
       f.radius,
       dt,
       groundY,
-      obstacles,
+      f.lodTier === 'low' ? [] : obstacles,
       arenaRadius,
       (wallEv) => {
-        this.vfx.spawnBurst(wallEv.x, wallEv.y, wallEv.z, 0xfbbf24, 9, 6.5, 0.72);
-        this.vfx.spawnDebrisDust(wallEv.x, groundY, wallEv.z, 2.2, 6);
+        if (!lodOptions?.skipParticles) {
+          this.vfx.spawnBurst(wallEv.x, wallEv.y, wallEv.z, 0xfbbf24, 9, 6.5, 0.72);
+          this.vfx.spawnDebrisDust(wallEv.x, groundY, wallEv.z, 2.2, 6);
+        }
         this.callbacks.onPlaySfx('hit', f.pos);
         if (f.isPlayer) this.callbacks.onShake(0.24, 0.2);
       },
       (slamEv) => {
-        this.vfx.spawnGroundCrack(slamEv.x, slamEv.y, slamEv.z, 3.6, false);
-        this.vfx.spawnDebrisDust(slamEv.x, slamEv.y, slamEv.z, 3.2, 8);
-        this.vfx.spawnShockwave(slamEv.x, slamEv.y, slamEv.z, 0x94a3b8, 0.4, 3.8, 0.36);
+        if (!lodOptions?.skipParticles) {
+          this.vfx.spawnGroundCrack(slamEv.x, slamEv.y, slamEv.z, 3.6, false);
+          this.vfx.spawnDebrisDust(slamEv.x, slamEv.y, slamEv.z, 3.2, 8);
+          this.vfx.spawnShockwave(slamEv.x, slamEv.y, slamEv.z, 0x94a3b8, 0.4, 3.8, 0.36);
+        }
         this.callbacks.onPlaySfx('pillar', f.pos);
         if (f.isPlayer) this.callbacks.onShake(0.26, 0.22);
       },
       isAcrobaticActive,
+      this.obstacleGrid,
     );
     f.movement.vy = ragRes.newVelY;
     f.velY = ragRes.newVelY;
@@ -1951,16 +2036,19 @@ export class CombatSystem {
       f.animState = 'parry';
     }
 
-    // Foot Placement IK & Full Bone Animation (LOD-throttled for far distant fighters to maintain 60 FPS with 100 heroes!)
+    // Foot Placement IK & Full Bone Animation (smooth shortest-angle visual root damping eliminates yaw snaps)
     f.rig.root.position.copy(f.pos);
-    f.rig.root.rotation.y = f.yaw;
+    let rootDiff = f.yaw - f.rig.root.rotation.y;
+    while (rootDiff > Math.PI) rootDiff -= Math.PI * 2;
+    while (rootDiff < -Math.PI) rootDiff += Math.PI * 2;
+    f.rig.root.rotation.y += rootDiff * (1 - Math.exp(-20.0 * dt));
     if (lodOptions?.skipRigAnim) {
       return;
     }
 
     const animStepDt = lodOptions?.animDt ?? dt;
     const footIk =
-      f.lodTier === 'low'
+      f.lodTier !== 'high' || lodOptions?.skipParticles
         ? undefined
         : computeFootPlacementIK(
             f.pos,
@@ -2049,36 +2137,30 @@ export class CombatSystem {
     dt: number,
   ): AerialCollisionEvent[] {
     const events: AerialCollisionEvent[] = [];
+    this._airGrid.clear();
+
     for (let i = 0; i < fighters.length; i++) {
       const f = fighters[i];
       if (f.airCollisionCooldown && f.airCollisionCooldown > 0) {
         f.airCollisionCooldown = Math.max(0, f.airCollisionCooldown - dt);
       }
-    }
-
-    const n = fighters.length;
-    const isAirborne: boolean[] = new Array(n);
-    for (let i = 0; i < n; i++) {
-      const f = fighters[i];
-      if (f.dead || (f.airCollisionCooldown ?? 0) > 0) {
-        isAirborne[i] = false;
-        continue;
-      }
+      if (f.dead || (f.airCollisionCooldown ?? 0) > 0) continue;
       if (f.movement.isFlying || !f.grounded) {
-        isAirborne[i] = true;
-      } else {
-        isAirborne[i] = f.pos.y - this.terrain.getHeightAt(f.pos.x, f.pos.z) >= 1.6;
+        this._airGrid.insert(f.id, f.pos.x, f.pos.z, f.radius + 1.5, f);
       }
     }
 
-    for (let i = 0; i < n; i++) {
-      if (!isAirborne[i]) continue;
-      const a = fighters[i];
+    if (this._airGrid.getInsertedCount() < 2) return events;
 
-      for (let j = i + 1; j < n; j++) {
-        if (!isAirborne[j]) continue;
-        const b = fighters[j];
-        if (a.team === b.team) continue;
+    for (let i = 0; i < fighters.length; i++) {
+      const a = fighters[i];
+      if (a.dead || (a.airCollisionCooldown ?? 0) > 0 || (!a.movement.isFlying && a.grounded)) continue;
+
+      this._airGrid.queryRadius(a.pos.x, a.pos.z, a.radius + 3.2, this._airQueryOut);
+      for (let j = 0; j < this._airQueryOut.length; j++) {
+        const b = this._airQueryOut[j].item;
+        if (b === a || b.team === a.team || (b.airCollisionCooldown ?? 0) > 0) continue;
+        if (a.id >= b.id) continue; // Check each unordered pair once
 
         const dx = b.pos.x - a.pos.x;
         const dy = b.pos.y - a.pos.y;
@@ -2147,6 +2229,7 @@ export class CombatSystem {
           pos: clashPos,
           relativeSpeed: closingSpeed,
         });
+        break;
       }
     }
     return events;
