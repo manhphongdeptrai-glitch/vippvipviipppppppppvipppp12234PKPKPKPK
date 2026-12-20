@@ -10,6 +10,7 @@ import {
   CircleDot,
   Cpu,
   Crown,
+  Download,
   Flag,
   Flame,
   Grid,
@@ -204,6 +205,7 @@ const INITIAL_HUD: HudSnapshot = {
   lockedTargetName: null,
   motionBlurStrength: 0,
   movementCooldowns: [],
+  aerialFlipCooldowns: [0, 0, 0, 0],
   gamepadConnected: false,
   weaponStyleLabel: 'Thần Kiếm Cổ Ngữ',
   combatMoveName: null,
@@ -340,6 +342,13 @@ function GameAppInner() {
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [videoProgress, setVideoProgress] = useState<VideoExportStatus | null>(null);
+  const [exportedVideo, setExportedVideo] = useState<{
+    url: string;
+    filename: string;
+    sizeMb: number;
+    detail: string;
+  } | null>(null);
+  const exportedUrlTimerRef = useRef<number | null>(null);
 
   const [openModal, setOpenModal] = useState<
     | 'none'
@@ -515,20 +524,46 @@ function GameAppInner() {
         setRecording(false);
         setVideoProgress(null);
         if (blob.size > 0) {
+          if (exportedUrlTimerRef.current !== null) {
+            window.clearTimeout(exportedUrlTimerRef.current);
+            exportedUrlTimerRef.current = null;
+          }
+          setExportedVideo((prev) => {
+            if (prev?.url) URL.revokeObjectURL(prev.url);
+            return null;
+          });
           const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          window.setTimeout(() => URL.revokeObjectURL(url), 4000);
           const modeNote =
             status.modeUsed === 'offline_webcodecs'
-              ? `${status.framesEncoded} frames · ${status.targetFps} FPS · ${status.codec}`
-              : `Drift ${status.avDriftMs} ms`;
+              ? `${status.framesEncoded} frames · ${status.targetFps} FPS`
+              : `${status.durationSec}s · ${status.targetFps} FPS`;
+          setExportedVideo({
+            url,
+            filename,
+            sizeMb: status.estimatedSizeMb,
+            detail: modeNote,
+          });
+          try {
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+            a.download = filename;
+            a.rel = 'noopener';
+            document.body.appendChild(a);
+            a.click();
+            window.setTimeout(() => {
+              if (a.parentNode) a.parentNode.removeChild(a);
+            }, 1500);
+          } catch {
+            // Manual download banner remains visible below
+          }
+          exportedUrlTimerRef.current = window.setTimeout(() => {
+            URL.revokeObjectURL(url);
+            setExportedVideo((prev) => (prev?.url === url ? null : prev));
+            exportedUrlTimerRef.current = null;
+          }, 180_000);
           showToast(
-            `Đã xuất ${filename} (${status.estimatedSizeMb} MB · ${modeNote})!`,
+            `Đã xuất ${filename} (${status.estimatedSizeMb} MB · ${modeNote})! Nếu chưa tự tải, bấm nút "Tải xuống ngay"!`,
           );
         }
       },
@@ -1555,7 +1590,7 @@ function GameAppInner() {
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1">
-                {SUPERMAN_10_SKILLS.filter((sk) => sk.id !== 'FLASH_BLINK').map((sk, idx) => {
+                {SUPERMAN_10_SKILLS.map((sk, idx) => {
                   const catIdx = MOVEMENT_CATEGORIES.findIndex((c) => c.id === sk.category);
                   const cd = catIdx >= 0 ? hud.movementCooldowns[catIdx] || 0 : 0;
                   const isActive =
@@ -1602,11 +1637,41 @@ function GameAppInner() {
                   Móc [U]
                 </button>
                 <button
+                  onClick={() => engineRef.current?.triggerMovementCategory('aerial_spin')}
+                  className="px-2 py-0.5 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
+                >
+                  Xoay Không [-]
+                </button>
+                <button
                   onClick={() => engineRef.current?.triggerMovementCategory('spiral_flight')}
                   className="px-2 py-0.5 rounded bg-[#1a1510] hover:bg-[#2a2117] border border-[#8a7243]/60 text-[10px] font-bold text-[#efe6cf]"
                 >
-                  Bay Xoắn
+                  Bay Xoắn [\]
                 </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1 pt-0.5">
+                {([
+                  { kind: 'forward' as const, idx: 0, label: 'Lộn Tiến', hotkey: 'V', cls: 'bg-sky-950/85 hover:bg-sky-800/80 border-sky-400/70 text-sky-200' },
+                  { kind: 'backflip_kick' as const, idx: 1, label: 'Đá Xoáy Ngược', hotkey: ';', cls: 'bg-rose-950/85 hover:bg-rose-800/80 border-rose-400/70 text-rose-200' },
+                  { kind: 'barrel_roll_slash' as const, idx: 2, label: 'Lăn Xoắn Chém', hotkey: "'", cls: 'bg-purple-950/85 hover:bg-purple-800/80 border-purple-400/70 text-purple-200' },
+                  { kind: 'triple_sky_flip' as const, idx: 3, label: 'Tam Liên Không', hotkey: '/', cls: 'bg-amber-950/85 hover:bg-amber-800/80 border-amber-400/70 text-amber-200' },
+                ]).map((fl) => {
+                  const cd = hud.aerialFlipCooldowns?.[fl.idx] ?? 0;
+                  return (
+                    <button
+                      key={fl.kind}
+                      onClick={() => engineRef.current?.triggerAerialFlip(fl.kind)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors flex items-center justify-between gap-1 ${
+                        cd > 0 ? 'bg-[#13100d] text-[#8d7d60] border-[#8a7243]/35' : fl.cls
+                      }`}
+                    >
+                      <span className="truncate">{fl.label}</span>
+                      <span className="font-mono-tabular shrink-0 text-[9px] opacity-90">
+                        {cd > 0 ? `${cd.toFixed(1)}s` : `[${fl.hotkey}]`}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -2143,6 +2208,38 @@ function GameAppInner() {
             <span className="text-rose-300/90">[{battleSub.intensity}]</span>
           </div>
           <p className="mt-0.5 text-sm font-semibold text-white">&ldquo;{battleSub.text}&rdquo;</p>
+        </div>
+      )}
+
+      {exportedVideo && !recording && (
+        <div className="pointer-events-auto fixed top-16 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-emerald-400/70 bg-[#0d1f18]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md">
+          <div className="text-xs text-emerald-100">
+            <div className="font-bold text-emerald-300">Video đã sẵn sàng ({exportedVideo.sizeMb} MB)</div>
+            <div className="text-[11px] text-emerald-100/80 max-w-[260px] truncate">
+              {exportedVideo.detail} · {exportedVideo.filename}
+            </div>
+          </div>
+          <a
+            href={exportedVideo.url}
+            download={exportedVideo.filename}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" /> Tải xuống ngay
+          </a>
+          <button
+            onClick={() => {
+              if (exportedUrlTimerRef.current !== null) {
+                window.clearTimeout(exportedUrlTimerRef.current);
+                exportedUrlTimerRef.current = null;
+              }
+              URL.revokeObjectURL(exportedVideo.url);
+              setExportedVideo(null);
+            }}
+            className="px-2 py-1 rounded text-[11px] text-emerald-200/80 hover:text-white hover:bg-white/10"
+            aria-label="Đóng"
+          >
+            Đóng
+          </button>
         </div>
       )}
 

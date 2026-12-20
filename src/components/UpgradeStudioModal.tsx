@@ -593,7 +593,9 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                     >
                       {recording ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       {recording
-                        ? videoConfig.exportMode === 'offline_webcodecs' && videoStatus?.webCodecsSupported
+                        ? videoConfig.exportMode === 'offline_webcodecs' &&
+                          videoConfig.clipDurationSec <= 7200 &&
+                          videoStatus?.webCodecsSupported
                           ? 'Hủy Kết Xuất'
                           : 'Dừng & Tải Video'
                         : 'Bắt Đầu Xuất Video'}
@@ -678,18 +680,22 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-[#b9aa8a]">Thời lượng clip Offline</span>
+                    <span className="text-[11px] text-[#b9aa8a]">Thời lượng xuất video</span>
                     <select
                       value={videoConfig.clipDurationSec}
-                      disabled={recording || videoConfig.exportMode !== 'offline_webcodecs'}
+                      disabled={recording}
                       onChange={(e) => updateVideo({ clipDurationSec: Number(e.target.value) })}
                       className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs disabled:opacity-50"
                     >
-                      <option value={5}>5 giây (Nhanh)</option>
-                      <option value={10}>10 giây (Chuẩn)</option>
-                      <option value={15}>15 giây</option>
-                      <option value={30}>30 giây</option>
-                      <option value={60}>60 giây</option>
+                      <option value={10}>10 giây (Test nhanh · MP4 Offline)</option>
+                      <option value={30}>30 giây (MP4 Offline)</option>
+                      <option value={60}>1 phút (MP4 Offline)</option>
+                      <option value={120}>2 phút (MP4 Offline + BLV &amp; Game Audio)</option>
+                      <option value={300}>5 phút (MP4 Offline · Siêu nét + Đủ âm thanh)</option>
+                      <option value={900}>15 phút (MP4 Offline · OPFS)</option>
+                      <option value={3600}>1 tiếng (MP4 Offline · OPFS / Nét cao)</option>
+                      <option value={7200}>2 tiếng (Tối đa MP4 Offline · OPFS + Full Âm Thanh)</option>
+                      <option value={10800}>3 tiếng (Quay trực tiếp MediaRecorder · Tự dừng)</option>
                     </select>
                   </label>
 
@@ -735,7 +741,7 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       onChange={(e) => updateVideo({ includeHud: e.target.checked })}
                       className="accent-amber-400"
                     />
-                    Vẽ trực tiếp lớp HUD lên Canvas 2D (Tên tướng, Cấp bậc, HP/MP, Boss &amp; Bản đồ Radar)
+                    Bật mặc định · Hiển thị đầy đủ bảng thông số như màn hình game (Nhân vật, Hồn Nộ, HP/MP/Thể lực, Nhiệm vụ, Boss, Radar, 10 Chiêu Siêu Nhân, Thanh Kỹ Năng &amp; EXP)
                   </label>
                   {videoStatus && (
                     <span
@@ -752,18 +758,20 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                   )}
                 </div>
 
-                {videoStatus && videoStatus.isRecording && videoStatus.modeUsed === 'offline_webcodecs' && (
+                {videoStatus && videoStatus.isRecording && (
                   <div className="rounded border border-amber-500/40 bg-[#1a130b] p-3 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-mono-tabular">
+                    <div className="flex items-center justify-between gap-2 text-xs font-mono-tabular">
                       <span className="text-amber-300 font-semibold truncate">{videoStatus.phaseLabel}</span>
                       <span className="text-[#efe6cf] shrink-0">
-                        {videoStatus.framesEncoded}/{videoStatus.totalFrames} frames ({videoStatus.progressPct}%)
+                        {videoStatus.modeUsed === 'offline_webcodecs'
+                          ? `${videoStatus.framesEncoded}/${videoStatus.totalFrames} frames (${videoStatus.progressPct}%)`
+                          : `${videoStatus.estimatedSizeMb.toFixed(1)} MB (${videoStatus.progressPct}%)`}
                       </span>
                     </div>
-                    <div className="w-full h-2 rounded-full bg-[#2b2116] overflow-hidden">
+                    <div className="h-1.5 w-full rounded bg-slate-900 overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-amber-500 via-yellow-400 to-emerald-400 transition-all duration-150"
-                        style={{ width: `${Math.max(2, videoStatus.progressPct)}%` }}
+                        className="h-full bg-amber-400 transition-all duration-300"
+                        style={{ width: `${Math.max(2, Math.min(100, videoStatus.progressPct))}%` }}
                       />
                     </div>
                   </div>

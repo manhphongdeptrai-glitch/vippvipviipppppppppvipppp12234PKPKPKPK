@@ -4,8 +4,12 @@ export type CommentatorEventType =
   | 'match_start'
   | 'faction_intro'
   | 'boss_intro'
-  | 'army_clash'
   | 'boss_spawn'
+  | 'boss_low_hp'
+  | 'player_low_hp'
+  | 'aerial_flip'
+  | 'kill_streak'
+  | 'army_clash'
   | 'objective_captured'
   | 'gate_broken'
   | 'counterattack'
@@ -55,7 +59,7 @@ export const DEFAULT_COMMENTATOR_SETTINGS: CommentatorSettings = {
   mainGender: 'male',
   coHostEnabled: true,
   coHostGender: 'female',
-  volume: 0.92,
+  volume: 0.88,
   frequency: 'medium',
   voiceEngine: 'auto',
 };
@@ -64,32 +68,51 @@ const PRIORITY_BY_EVENT: Record<CommentatorEventType, number> = {
   scenario_end: 10,
   boss_intro: 9,
   boss_spawn: 9,
-  ultimate_skill: 8,
+  boss_low_hp: 9,
+  player_low_hp: 8,
   gate_broken: 8,
+  kill_streak: 8,
+  ultimate_skill: 7,
+  aerial_flip: 7,
   objective_captured: 7,
-  counterattack: 7,
+  counterattack: 6,
   leader_killed: 6,
   army_clash: 5,
   match_start: 8,
-  faction_intro: 6,
+  faction_intro: 5,
 };
 
 const COOLDOWN_BY_EVENT_MS: Record<CommentatorEventType, number> = {
-  match_start: 7000,
-  faction_intro: 9000,
-  boss_intro: 6500,
-  army_clash: 7500,
-  boss_spawn: 6000,
-  objective_captured: 5500,
-  gate_broken: 6000,
-  counterattack: 5500,
-  ultimate_skill: 5000,
-  leader_killed: 4500,
-  scenario_end: 5000,
+  match_start: 24000,
+  faction_intro: 22000,
+  boss_intro: 28000,
+  boss_spawn: 24000,
+  boss_low_hp: 20000,
+  player_low_hp: 16000,
+  aerial_flip: 10000,
+  kill_streak: 12000,
+  army_clash: 18000,
+  objective_captured: 15000,
+  gate_broken: 18000,
+  counterattack: 12000,
+  ultimate_skill: 12000,
+  leader_killed: 10000,
+  scenario_end: 12000,
 };
 
-function pickRandom(items: string[]): string {
-  return items[Math.floor(Math.random() * items.length)] || items[0] || '';
+function normalizeLineKey(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pickFreshLine(items: string[], recentNorms: string[]): string {
+  if (items.length === 0) return '';
+  const fresh = items.filter((item) => !recentNorms.includes(normalizeLineKey(item)));
+  const pool = fresh.length > 0 ? fresh : items;
+  return pool[Math.floor(Math.random() * pool.length)] || pool[0] || '';
 }
 
 export class CommentatorSystem {
@@ -98,12 +121,14 @@ export class CommentatorSystem {
   private queue: QueuedComment[] = [];
   private lastPlayedAt = 0;
   private busyUntil = 0;
+  private inFlightTts = false;
   private lastEventAt = new Map<CommentatorEventType, number>();
   private recentTexts: string[] = [];
   private history: CommentatorLine[] = [];
   private lineSeq = 1;
   private activeLine: CommentatorLine | null = null;
   private onLineUpdate?: (line: CommentatorLine | null) => void;
+  private externalSpeakerCheck?: () => boolean;
   private clearTimer: number | null = null;
 
   // Real neural TTS audio playback state (routed into WebAudio dialogue bus -> captured in video exports!)
@@ -111,7 +136,7 @@ export class CommentatorSystem {
   private activeSource: AudioBufferSourceNode | null = null;
   private playbackToken = 0;
   private geminiReady: boolean | null = null;
-  private geminiCooldownUntil = 0;
+  private geminiFlashReady: boolean | null = null;
 
   constructor() {
     this.settings = this.loadSettings();
@@ -148,6 +173,15 @@ export class CommentatorSystem {
     this.onLineUpdate = cb;
   }
 
+  public setExternalSpeakerCheck(cb: () => boolean) {
+    this.externalSpeakerCheck = cb;
+  }
+
+  public isSpeaking(): boolean {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return Boolean(this.activeSource) || this.inFlightTts || now < this.busyUntil;
+  }
+
   public getSettings(): CommentatorSettings {
     return { ...this.settings };
   }
@@ -165,6 +199,7 @@ export class CommentatorSystem {
     this.playbackToken++;
     this.queue.length = 0;
     this.busyUntil = 0;
+    this.inFlightTts = false;
     if (this.activeSource) {
       try {
         this.activeSource.stop();
@@ -207,36 +242,42 @@ export class CommentatorSystem {
       skillName?: string;
       scenarioName?: string;
       factionName?: string;
+      count?: number;
+      hpPct?: number;
     },
   ): CommentatorLine | null {
     if (!this.settings.enabled) return null;
 
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Respect global speaking lock: don't even generate/queue stale lines while busy unless it's a finale
+    const freqGapMs =
+      this.settings.frequency === 'high' ? 2200 : this.settings.frequency === 'low' ? 5800 : 3600;
+    const isFinale = event === 'scenario_end';
+    if (!isFinale && (this.isSpeaking() || this.externalSpeakerCheck?.() || now - this.lastPlayedAt < freqGapMs)) {
+      return null;
+    }
+
     const freqMult =
-      this.settings.frequency === 'high' ? 0.65 : this.settings.frequency === 'low' ? 1.85 : 1.0;
+      this.settings.frequency === 'high' ? 0.78 : this.settings.frequency === 'low' ? 1.65 : 1.0;
     const prevEvent = this.lastEventAt.get(event);
-    if (prevEvent !== undefined && now - prevEvent < COOLDOWN_BY_EVENT_MS[event] * freqMult) {
+    if (!isFinale && prevEvent !== undefined && now - prevEvent < COOLDOWN_BY_EVENT_MS[event] * freqMult) {
+      return null;
+    }
+
+    const mainText = this.formatLine(event, 'main', context);
+    if (!mainText || this.isDuplicateRecent(mainText)) {
       return null;
     }
 
     this.lastEventAt.set(event, now);
-    const mainText = this.formatLine(event, 'main', context);
     const prio = PRIORITY_BY_EVENT[event];
+    this.enqueue({ event, role: 'main', priority: prio, text: mainText, createdAt: now });
 
-    if (!this.isDuplicateRecent(mainText)) {
-      this.enqueue({ event, role: 'main', priority: prio, text: mainText, createdAt: now });
-    }
-
-    if (this.settings.coHostEnabled && prio >= 8) {
+    // Alternate to co-host occasionally on major moments instead of stacking back-to-back sentences
+    if (this.settings.coHostEnabled && this.history.length > 0 && this.history[0]?.role === 'main' && prio >= 7 && Math.random() < 0.45) {
       const coText = this.formatLine(event, 'cohost', context);
-      if (!this.isDuplicateRecent(coText)) {
-        this.enqueue({
-          event,
-          role: 'cohost',
-          priority: Math.max(5, prio - 1),
-          text: coText,
-          createdAt: now + 120,
-        });
+      if (coText && !this.isDuplicateRecent(coText)) {
+        this.queue = [{ event, role: 'cohost', priority: prio, text: coText, createdAt: now }];
       }
     }
 
@@ -250,25 +291,29 @@ export class CommentatorSystem {
   }
 
   private enqueue(item: QueuedComment) {
-    const cutoff = item.createdAt - 5500;
+    // Keep queue strictly fresh (max 1 pending line) so old moments are never read late
+    const cutoff = item.createdAt - 2200;
     this.queue = this.queue.filter((q) => q.createdAt >= cutoff);
-    this.queue.push(item);
-    this.queue.sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
-    if (this.queue.length > 3) {
-      this.queue.length = 3;
+    if (this.queue.length === 0 || item.priority >= this.queue[0].priority) {
+      this.queue = [item];
     }
   }
 
   private isDuplicateRecent(text: string): boolean {
-    return this.recentTexts.includes(text);
+    const norm = normalizeLineKey(text);
+    return this.recentTexts.includes(norm);
   }
 
   private flushQueue(now: number): CommentatorLine | null {
     if (this.queue.length === 0) return null;
-    const top = this.queue[0];
+    // Drop stale lines so commentary always matches the current frame
+    this.queue = this.queue.filter((q) => now - q.createdAt <= 2600);
+    if (this.queue.length === 0) return null;
 
-    // Prevent overlapping speech unless a critical boss intro / finale interrupts
-    if (now < this.busyUntil && top.priority < 9) {
+    const top = this.queue[0];
+    const isFinale = top.event === 'scenario_end';
+    // Never interrupt an active commentator line or character line mid-sentence
+    if (!isFinale && (this.isSpeaking() || this.externalSpeakerCheck?.())) {
       return null;
     }
 
@@ -276,11 +321,11 @@ export class CommentatorSystem {
     this.lastPlayedAt = now;
 
     const words = Math.max(3, top.text.split(/\s+/).length);
-    const estDurationMs = Math.max(2400, Math.min(5400, words * 235));
-    this.busyUntil = now + estDurationMs;
+    const estDurationMs = Math.max(1800, Math.min(3600, words * 220));
+    this.busyUntil = now + estDurationMs + 900;
 
-    this.recentTexts.push(top.text);
-    if (this.recentTexts.length > 10) this.recentTexts.shift();
+    this.recentTexts.push(normalizeLineKey(top.text));
+    if (this.recentTexts.length > 32) this.recentTexts.shift();
 
     const speaker =
       top.role === 'main'
@@ -324,61 +369,60 @@ export class CommentatorSystem {
     return line;
   }
 
-  private async ensureGeminiStatus(): Promise<boolean> {
-    if (Date.now() < this.geminiCooldownUntil) return false;
-    if (this.geminiReady !== null) return this.geminiReady;
+  private async ensureGeminiStatus(): Promise<{ flash: boolean; lite: boolean }> {
+    if (this.geminiFlashReady !== null && this.geminiReady !== null) {
+      return { flash: this.geminiFlashReady, lite: this.geminiReady };
+    }
     try {
       const res = await fetch('/api/tts/status');
       if (res.ok) {
-        const data = (await res.json()) as { geminiReady?: boolean; geminiRateLimited?: boolean; geminiCooldownSec?: number };
-        if (data.geminiRateLimited) {
-          this.geminiCooldownUntil = Date.now() + Math.max(60, data.geminiCooldownSec || 600) * 1000;
-          this.geminiReady = false;
-          return false;
-        }
+        const data = (await res.json()) as { geminiReady?: boolean; geminiFlashReady?: boolean };
         this.geminiReady = Boolean(data.geminiReady);
-        return this.geminiReady;
+        this.geminiFlashReady = Boolean(data.geminiFlashReady ?? data.geminiReady);
+        return { flash: this.geminiFlashReady, lite: this.geminiReady };
       }
     } catch {
       // Ignore network probe failure
     }
     this.geminiReady = false;
-    return false;
+    this.geminiFlashReady = false;
+    return { flash: false, lite: false };
   }
 
   private getStylePromptForLine(line: CommentatorLine): string {
     if (line.style === 'mrbeast') {
       return line.role === 'main'
-        ? 'Giọng nam/nữ YouTuber Việt Nam kiểu MrBeast cực kỳ năng lượng, hào hứng bùng nổ, nói nhanh dứt khoát, nhấn mạnh cảm xúc kinh ngạc như thật, cuốn hút người xem từ giây đầu tiên!'
-        : 'Giọng bình luận viên Việt Nam trẻ trung, bất ngờ phấn khích, tung hứng tự nhiên như bạn quay cùng trong video MrBeast!';
+        ? 'YouTuber Việt Nam kiểu MrBeast cực kỳ năng lượng, hào hứng bùng nổ, nói nhanh dứt khoát'
+        : 'Giọng đồng hành Việt Nam trẻ trung, bất ngờ phấn khích, tung hứng tự nhiên kiểu video MrBeast';
     }
     if (line.style === 'epic') {
-      return 'Giọng bình luận viên sử thi Việt Nam trầm hùng, giàu cảm xúc, đầy uy lực điện ảnh!';
+      return 'Giọng bình luận viên sử thi Việt Nam trầm hùng, giàu cảm xúc, đầy uy lực điện ảnh';
     }
     if (line.style === 'tactical') {
-      return 'Giọng bình luận viên Esports Việt Nam sắc sảo, rõ ràng, chuyên nghiệp và cuốn hút.';
+      return 'Giọng bình luận viên Esports Việt Nam sắc sảo, rõ ràng, chuyên nghiệp và cuốn hút';
     }
-    return 'Giọng bình luận viên Esports Việt Nam sôi động, máu lửa, tăng tốc kịch tính khi giao tranh!';
+    return 'Giọng bình luận viên Esports Việt Nam sôi động, máu lửa, tăng tốc kịch tính khi giao tranh';
   }
 
   private async fetchNeuralBuffer(
     ctx: AudioContext,
     line: CommentatorLine,
-    provider: 'gemini' | 'edge',
+    provider: 'omnivoice' | 'gemini' | 'edge',
   ): Promise<AudioBuffer | null> {
     const gender = line.role === 'main' ? this.settings.mainGender : this.settings.coHostGender;
     const voice =
-      provider === 'gemini'
+      provider === 'edge'
         ? gender === 'female'
+          ? 'vi-VN-HoaiMyNeural'
+          : 'vi-VN-NamMinhNeural'
+        : gender === 'female'
           ? 'Kore'
           : line.style === 'mrbeast'
             ? 'Puck'
-            : 'Fenrir'
-        : gender === 'female'
-          ? 'vi-VN-HoaiMyNeural'
-          : 'vi-VN-NamMinhNeural';
-    const rate = line.style === 'mrbeast' ? 1.16 : line.style === 'esports' ? 1.12 : line.style === 'epic' ? 0.98 : 1.05;
-    const cacheKey = `${provider}:${voice}:${line.style}:${line.text}`;
+            : 'Fenrir';
+    const rate = line.style === 'mrbeast' ? 1.1 : line.style === 'esports' ? 1.08 : line.style === 'epic' ? 1.0 : 1.04;
+    const pitch = line.style === 'mrbeast' ? 1 : line.style === 'epic' ? -3 : 0;
+    const cacheKey = `${provider}:${voice}:${line.style}:${line.role}:${line.text}`;
     const cached = this.ttsCache.get(cacheKey);
     if (cached && cached.sampleRate === ctx.sampleRate) {
       return cached;
@@ -391,15 +435,21 @@ export class CommentatorSystem {
         text: line.text,
         provider,
         voice,
+        language: 'vi-VN',
         rate,
+        pitch,
+        emotion: line.style === 'mrbeast' ? 'mrbeast hype excited' : line.style,
         style: this.getStylePromptForLine(line),
       }),
     });
-    if (res.headers.get('X-TTS-RateLimited') === '1') {
-      this.geminiCooldownUntil = Date.now() + 15 * 60 * 1000;
+    if (!res.ok) return null;
+    const usedProvider = res.headers.get('X-TTS-Provider') || '';
+    if (provider === 'omnivoice' && usedProvider.includes('quota-fallback')) {
+      this.geminiFlashReady = false;
+    }
+    if (provider === 'gemini' && usedProvider.includes('fallback')) {
       this.geminiReady = false;
     }
-    if (!res.ok) return null;
     const arr = await res.arrayBuffer();
     if (arr.byteLength < 256) return null;
     const decoded = await ctx.decodeAudioData(arr.slice(0));
@@ -427,37 +477,85 @@ export class CommentatorSystem {
     }
 
     // Sidechain ducking timed precisely to real audio duration!
-    this.director.mixer.triggerDucking(0.38, Math.max(1.2, buf.duration + 0.25));
+    this.director.mixer.triggerDucking(0.38, Math.max(1.0, buf.duration + 0.25));
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    this.busyUntil = Math.max(this.busyUntil, nowPerf + buf.duration * 1000 + 250);
+    this.busyUntil = Math.max(this.busyUntil, nowPerf + buf.duration * 1000 + 850);
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
 
-    // Punchy broadcast YouTuber vocal chain (warm low-mid + crisp 3.2 kHz presence)
+    // Studio broadcast YouTuber vocal chain: removes boxy synthetic tone & adds natural room mic presence
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.setValueAtTime(85, ctx.currentTime);
+    hpf.Q.setValueAtTime(0.7, ctx.currentTime);
+
     const warmth = ctx.createBiquadFilter();
     warmth.type = 'lowshelf';
     warmth.frequency.setValueAtTime(175, ctx.currentTime);
-    warmth.gain.setValueAtTime(2.5, ctx.currentTime);
+    warmth.gain.setValueAtTime(1.6, ctx.currentTime);
+
+    const deBox = ctx.createBiquadFilter();
+    deBox.type = 'peaking';
+    deBox.frequency.setValueAtTime(420, ctx.currentTime);
+    deBox.Q.setValueAtTime(1.2, ctx.currentTime);
+    deBox.gain.setValueAtTime(-1.4, ctx.currentTime);
 
     const presence = ctx.createBiquadFilter();
     presence.type = 'peaking';
     presence.frequency.setValueAtTime(3200, ctx.currentTime);
-    presence.Q.setValueAtTime(1.1, ctx.currentTime);
-    presence.gain.setValueAtTime(3.2, ctx.currentTime);
+    presence.Q.setValueAtTime(1.0, ctx.currentTime);
+    presence.gain.setValueAtTime(1.9, ctx.currentTime);
+
+    const air = ctx.createBiquadFilter();
+    air.type = 'highshelf';
+    air.frequency.setValueAtTime(9200, ctx.currentTime);
+    air.gain.setValueAtTime(1.2, ctx.currentTime);
+
+    const vComp = ctx.createDynamicsCompressor();
+    vComp.threshold.setValueAtTime(-14, ctx.currentTime);
+    vComp.knee.setValueAtTime(10, ctx.currentTime);
+    vComp.ratio.setValueAtTime(2.8, ctx.currentTime);
+    vComp.attack.setValueAtTime(0.004, ctx.currentTime);
+    vComp.release.setValueAtTime(0.12, ctx.currentTime);
 
     const g = ctx.createGain();
-    const vol = Math.max(0.05, Math.min(1.5, this.settings.volume * 1.18));
+    const vol = Math.max(0.05, Math.min(0.86, this.settings.volume * 0.85));
     g.gain.setValueAtTime(vol, ctx.currentTime);
 
-    src.connect(warmth).connect(presence).connect(g).connect(dialogueBus);
+    src.connect(hpf).connect(warmth).connect(deBox).connect(presence).connect(air).connect(vComp).connect(g).connect(dialogueBus);
+
+    // Subtle early-reflection room ambience (dry TTS -> warm natural microphone space)
+    let ambDelay: DelayNode | null = null;
+    let ambLp: BiquadFilterNode | null = null;
+    let ambGain: GainNode | null = null;
+    if (typeof ctx.createDelay === 'function') {
+      ambDelay = ctx.createDelay(0.1);
+      ambDelay.delayTime.setValueAtTime(0.014, ctx.currentTime);
+      ambLp = ctx.createBiquadFilter();
+      ambLp.type = 'lowpass';
+      ambLp.frequency.setValueAtTime(2600, ctx.currentTime);
+      ambGain = ctx.createGain();
+      ambGain.gain.setValueAtTime(vol * 0.065, ctx.currentTime);
+      vComp.connect(ambDelay).connect(ambLp).connect(ambGain).connect(dialogueBus);
+    }
+
     src.onended = () => {
       if (this.activeSource === src) this.activeSource = null;
+      const donePerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.busyUntil = donePerf + 650;
       try {
         src.disconnect();
+        hpf.disconnect();
         warmth.disconnect();
+        deBox.disconnect();
         presence.disconnect();
+        air.disconnect();
+        vComp.disconnect();
         g.disconnect();
+        ambDelay?.disconnect();
+        ambLp?.disconnect();
+        ambGain?.disconnect();
       } catch {
         // Ignore disconnect errors
       }
@@ -489,33 +587,45 @@ export class CommentatorSystem {
       ctx.resume().catch(() => {});
     }
 
-    const engine = this.settings.voiceEngine;
-    const geminiAllowed = Date.now() >= this.geminiCooldownUntil;
-    const useGeminiFirst =
-      geminiAllowed && (engine === 'gemini' || (engine === 'auto' && (await this.ensureGeminiStatus())));
-    const providers: Array<'gemini' | 'edge'> = useGeminiFirst ? ['gemini', 'edge'] : ['edge'];
+    this.inFlightTts = true;
+    try {
+      const engine = this.settings.voiceEngine;
+      const status = await this.ensureGeminiStatus();
+      const providers: Array<'omnivoice' | 'gemini' | 'edge'> =
+        engine === 'edge'
+          ? ['edge']
+          : status.lite
+            ? ['gemini', 'edge']
+            : status.flash
+              ? ['omnivoice', 'edge']
+              : ['edge'];
 
-    for (const provider of providers) {
-      if (token !== this.playbackToken || !this.settings.enabled || this.director?.isMuted()) {
-        return;
-      }
-      try {
-        const buf = await this.fetchNeuralBuffer(ctx, line, provider);
+      for (const provider of providers) {
         if (token !== this.playbackToken || !this.settings.enabled || this.director?.isMuted()) {
           return;
         }
-        if (buf) {
-          this.playDecodedBroadcastBuffer(ctx, buf, line);
-          return;
+        try {
+          const buf = await this.fetchNeuralBuffer(ctx, line, provider);
+          if (token !== this.playbackToken || !this.settings.enabled || this.director?.isMuted()) {
+            return;
+          }
+          if (buf) {
+            this.playDecodedBroadcastBuffer(ctx, buf, line);
+            return;
+          }
+        } catch {
+          // Try fallback provider cleanly
         }
-      } catch {
-        // Try fallback provider cleanly
       }
-    }
 
-    // Last-resort offline fallback
-    if (token === this.playbackToken && this.settings.enabled && !this.director?.isMuted()) {
-      this.speakFallbackBrowserTts(line);
+      // Last-resort offline fallback
+      if (token === this.playbackToken && this.settings.enabled && !this.director?.isMuted()) {
+        this.speakFallbackBrowserTts(line);
+      }
+    } finally {
+      if (token === this.playbackToken) {
+        this.inFlightTts = false;
+      }
     }
   }
 
@@ -567,104 +677,187 @@ export class CommentatorSystem {
       skillName?: string;
       scenarioName?: string;
       factionName?: string;
+      count?: number;
+      hpPct?: number;
     },
   ): string {
-    const actor = ctx?.actorName || 'Chủ Tướng';
-    const target = ctx?.targetName || 'Boss Khổng Lồ';
-    const skill = ctx?.skillName || 'Tuyệt Kỹ Tối Thượng';
-    const scenario = ctx?.scenarioName || 'Đại Chiến 100 Cao Thủ';
+    const actor = ctx?.actorName || 'Tướng ta';
+    const target = ctx?.targetName || 'Boss';
+    const skill = ctx?.skillName || 'tuyệt kỹ';
+    const scenario = ctx?.scenarioName || 'trận đại chiến';
     const faction = ctx?.factionName || 'Liên Minh';
+    const count = Math.max(2, Math.round(ctx?.count || 0));
+    const hpPct = Math.max(1, Math.min(99, Math.round(ctx?.hpPct || 0)));
     const style = this.settings.style;
+    const pick = (items: string[]) => pickFreshLine(items, this.recentTexts);
 
     if (role === 'cohost') {
       if (style === 'mrbeast') {
         switch (event) {
           case 'boss_intro':
           case 'boss_spawn':
-            return pickRandom([
-              `Ôi trời ơi! Con ${target} kia to gấp mười lần bình thường luôn anh em!`,
-              `Không đùa đâu, một hit của ${target} có khi bay luôn nửa bản đồ đấy!`,
+            return pick([
+              `Ôi trời, ${target} to quá anh em ơi!`,
+              `Căng rồi! ${target} lao thẳng tới kìa!`,
+              `Quả này khó né thật sự đấy!`,
+            ]);
+          case 'boss_low_hp':
+            return pick([
+              `${target} sắp gục rồi, dồn sát thương đi!`,
+              `Còn có ${hpPct} phần trăm máu thôi, kết liễu đi!`,
+            ]);
+          case 'player_low_hp':
+            return pick([
+              `Nguy hiểm quá, máu tụt còn ${hpPct} phần trăm rồi!`,
+              `Lùi ra né gấp ${actor} ơi!`,
+            ]);
+          case 'aerial_flip':
+            return pick([
+              `Pha lộn người né quá mượt luôn!`,
+              `Mắt không kịp nhìn luôn, quá đỉnh!`,
+            ]);
+          case 'kill_streak':
+            return pick([
+              `Liên hoàn ${count} mạng rồi, cháy quá!`,
+              `Không ai cản nổi luôn rồi!`,
             ]);
           case 'ultimate_skill':
-            return pickRandom([
-              `Khoan đã! Cả bầu trời vừa nổ tung vì ${skill} luôn kìa!`,
-              `Tôi nổi da gà rồi đấy! Sát thương vừa rồi đúng là không tưởng!`,
+            return pick([
+              `Trời ơi, ${skill} nổ tung màn hình!`,
+              `Sát thương vừa rồi điên rồ thật!`,
             ]);
           case 'scenario_end':
-            return pickRandom([
-              `Video hôm nay đúng là điên rồ nhất lịch sử luôn!`,
-              `Hết nước chấm anh em ơi, một trận chiến quá xứng đáng!`,
+            return pick([
+              `Quá xứng đáng cho chiến thắng này!`,
+              `Trận đấu điên rồ thật sự!`,
             ]);
           default:
-            return `Nhìn xem không ai chịu lùi một bước nào, quá cháy luôn!`;
+            return pick([
+              `Nhịp đánh gắt quá anh em ơi!`,
+              `Không ai chịu lùi một bước nào!`,
+              `Cực kỳ căng thẳng luôn!`,
+            ]);
         }
       }
       switch (event) {
         case 'boss_intro':
         case 'boss_spawn':
-          return `Góc nhìn chuyên môn: ${target} sở hữu tầm đánh rộng và nhiều pha chuyển dạng cực kỳ nguy hiểm!`;
+          return pick([
+            `${target} có tầm đánh rất rộng, cần giữ khoảng cách.`,
+            `Áp lực đang đè nặng khi ${target} nhập cuộc.`,
+          ]);
+        case 'boss_low_hp':
+          return `${target} chỉ còn ${hpPct} phần trăm máu, thời cơ dứt điểm!`;
+        case 'player_low_hp':
+          return `${actor} chỉ còn ${hpPct} phần trăm máu, cực kỳ báo động.`;
+        case 'aerial_flip':
+          return `Pha né trên không cực kỳ chuẩn xác.`;
+        case 'kill_streak':
+          return `Chuỗi ${count} hạ gục liên tiếp quá ấn tượng.`;
         case 'ultimate_skill':
-          return `Pha tung ${skill} vừa rồi tạo xung chấn lan rộng toàn bộ khu vực giao tranh!`;
+          return `${skill} gây sát thương diện rộng rất mạnh.`;
         case 'counterattack':
-          return `Một tình huống xoay chuyển cục diện quá ấn tượng, áp lực phản công đang đè nặng lên đối phương!`;
+          return `${actor} lật thế cờ cực nhanh!`;
         case 'scenario_end':
-          return `Sự phối hợp giữa di chuyển cơ động và dồn sát thương đã định đoạt hoàn toàn trận đánh này!`;
+          return `Chiến thuật chuẩn xác đã định đoạt trận đấu.`;
         default:
-          return `Nhịp độ trận chiến đang được đẩy lên cực đại, các cánh quân liên tục va chạm!`;
+          return pick([
+            `Hai bên đang giằng co cực gắt.`,
+            `Nhịp giao tranh đẩy lên rất cao.`,
+          ]);
       }
     }
 
-    // MrBeast-style viral Vietnamese hype commentary (DEFAULT)
+    // Concise, live-matched MrBeast-style Vietnamese hype calls (5-11 words)
     if (style === 'mrbeast') {
       switch (event) {
         case 'match_start':
-          return pickRandom([
-            `Chào mừng anh em đến với thử thách điên rồ nhất hôm nay: ${scenario}! Ai sống sót cuối cùng sẽ trở thành Huyền Thoại!`,
-            `Khoan đã! Một trăm cao thủ đang lao thẳng vào nhau trong ${scenario}! Không chớp mắt nổi một giây đâu!`,
+          return pick([
+            `Bắt đầu rồi! ${scenario} chính thức nổ súng!`,
+            `Lao vào thôi anh em ơi, đại chiến mở màn!`,
+            `Không chớp mắt nhé, trận này điên rồ lắm!`,
           ]);
         case 'faction_intro':
-          return pickRandom([
-            `Nhìn kìa! Đội quân ${faction} vừa bước ra với sát khí ngút trời! Liệu họ có trụ nổi năm phút không?!`,
+          return pick([
+            `${faction} tràn lên cực gắt!`,
+            `Đội hình ${faction} đã sẵn sàng va chạm!`,
           ]);
         case 'boss_intro':
         case 'boss_spawn':
-          return pickRandom([
-            `Ôi không, dừng lại hết! ${target} vừa rơi thẳng xuống giữa chiến trường! Chạy mau anh em ơi!`,
-            `Không thể tin nổi! Hai con trùm khổng lồ xuất hiện, và ${target} đang săn lùng tất cả mọi người!`,
-            `Coi chừng cái đầu của nó! ${target} vừa gầm rung cả bản đồ rồi!`,
+          return pick([
+            `Dừng lại! ${target} vừa đổ bộ ngay trước mặt!`,
+            `Toang rồi! ${target} đang săn lùng tất cả!`,
+            `Nhìn kìa, ${target} lao xuống chiến trường rồi!`,
+            `Ôi không, ${target} xuất hiện quá gần!`,
+          ]);
+        case 'boss_low_hp':
+          return pick([
+            `${target} còn ${hpPct} phần trăm máu! Đánh mạnh đi!`,
+            `Sắp hạ gục ${target} rồi anh em ơi!`,
+            `Cố lên, ${target} lung lay lắm rồi!`,
+            `Một combo nữa là ${target} bay màu!`,
+          ]);
+        case 'player_low_hp':
+          return pick([
+            `Báo động đỏ! ${actor} còn ${hpPct} phần trăm máu!`,
+            `Né gấp ${actor} ơi, máu mỏng quá rồi!`,
+            `Cẩn thận! Sắp hết máu rồi kìa!`,
+          ]);
+        case 'aerial_flip':
+          return pick([
+            `Ồ! ${actor} nhào lộn trên không cực chất!`,
+            `Lộn vòng né sạch đòn luôn! Đỉnh cao!`,
+            `Pha không chiến điên rồ của ${actor}!`,
+            `Mượt quá! Ba trăm sáu mươi độ trên không!`,
+          ]);
+        case 'kill_streak':
+          return pick([
+            `KHÔNG THỂ TIN NỔI! ${count} mạng liên tiếp!`,
+            `${actor} đang càn quét, ${count} hạ gục!`,
+            `Quá gắt! Chuỗi ${count} mạng không thể cản!`,
           ]);
         case 'army_clash':
-          return pickRandom([
-            `BÙM! Một trăm tướng va chạm trực diện! Kỹ năng bay rợp trời, không ai kịp nhìn thấy gì luôn!`,
-            `Hỗn chiến toàn tập! Cả bản đồ đang rung chuyển theo từng cú chém!`,
+          return pick([
+            `${count} kẻ địch đang vây quanh ${actor}!`,
+            `Hỗn chiến rồi! ${count} mục tiêu ngay trước mặt!`,
+            `Vòng vây siết chặt, ${count} đối thủ áp sát!`,
+            `Va chạm trực diện giữa vòng vây!`,
           ]);
         case 'objective_captured':
-          return pickRandom([
-            `Quá đỉnh! ${actor} vừa cướp trắng cứ điểm ngay trước mũi cả đội địch!`,
+          return pick([
+            `Quá đỉnh! ${actor} chiếm xong cứ điểm!`,
+            `${actor} cướp gọn mục tiêu rồi!`,
           ]);
         case 'gate_broken':
-          return pickRandom([
-            `TOANG RỒI! Cổng thành vỡ tan tành! Tất cả lao thẳng vào trong đi!`,
+          return pick([
+            `Biến lớn rồi! ${scenario}!`,
+            `Chiến trường nổ tung, tình thế đảo lộn!`,
           ]);
         case 'counterattack':
-          return pickRandom([
-            `Chờ đã, chờ đã! ${actor} vừa lật kèo không tưởng! Từ thua biến thành thắng ngay trong một giây!`,
-            `Không ai tin nổi chuyện vừa xảy ra! ${actor} phản công cực gắt, đẩy bay cả đám!`,
+          return pick([
+            `Phản công cực gắt từ ${actor}!`,
+            `${actor} lật kèo ngay trong tích tắc!`,
+            `Đỡ đòn xong phản sát thương quá đẹp!`,
+            `Không ai ngờ ${actor} lật ngược được!`,
           ]);
         case 'ultimate_skill':
-          return pickRandom([
-            `Ồ Ồ Ồ! ${actor} vừa xả ${skill}! Nhìn cái vụ nổ đó đi, điên rồ thực sự!`,
-            `Mọi người nhìn lên trời kìa! ${actor} tung ${skill} thổi bay cả chiến trường!`,
+          return pick([
+            `Ồ! ${actor} tung ${skill}!`,
+            `Nổ tung rồi! ${skill} quá cháy!`,
+            `Mọi người nhìn ${skill} của ${actor} kìa!`,
+            `Sát thương khủng từ ${skill}!`,
           ]);
         case 'leader_killed':
-          return pickRandom([
-            `BẤT NGỜ CHƯA! ${actor} vừa tiễn ${target} lên bảng đếm số ngay giữa vòng vây!`,
-            `Quá ảo ma! ${target} vừa gục ngã dưới tay ${actor}!`,
+          return pick([
+            `${actor} vừa tiễn ${target} bay màu!`,
+            `Quá ảo! ${target} gục dưới tay ${actor}!`,
+            `Hạ gục ngọt xớt! ${target} lên bảng rồi!`,
+            `Kết liễu lạnh lùng từ ${actor}!`,
           ]);
         case 'scenario_end':
-          return pickRandom([
-            `KHÔNG THỂ TIN NỔI! ${actor} đã chiến thắng ${scenario}! Bấm like ngay nếu anh em muốn trận sau còn khủng hơn nữa!`,
-            `KẾT THÚC RỒI! ${actor} là người sống sót cuối cùng trong ${scenario}! Quá xứng đáng!`,
+          return pick([
+            `Chiến thắng gọi tên ${actor}! Quá đỉnh!`,
+            `Xong rồi! ${actor} quét sạch ${scenario}!`,
           ]);
       }
     }
@@ -672,78 +865,102 @@ export class CommentatorSystem {
     if (style === 'esports') {
       switch (event) {
         case 'match_start':
-          return `Chào mừng khán giả đến với ${scenario}! Trận đại chiến chính thức bùng nổ!`;
+          return `${scenario} chính thức khai màn!`;
         case 'faction_intro':
-          return `${faction} đã vào vị trí sẵn sàng giao tranh tổng lực!`;
+          return `${faction} tiến vào vị trí giao tranh.`;
         case 'boss_intro':
         case 'boss_spawn':
-          return `CHÚ Ý! ${target} đã đổ bộ xuống chiến trường với áp lực kinh hoàng!`;
+          return `${target} vừa nhập cuộc với áp lực lớn!`;
+        case 'boss_low_hp':
+          return `${target} chỉ còn ${hpPct} phần trăm máu!`;
+        case 'player_low_hp':
+          return `${actor} báo động đỏ, còn ${hpPct} phần trăm máu!`;
+        case 'aerial_flip':
+          return `${actor} nhào lộn né đòn cực mượt!`;
+        case 'kill_streak':
+          return `${actor} đạt chuỗi ${count} hạ gục!`;
         case 'army_clash':
-          return `Hai đại quân đã đụng độ trực diện! Tiếng vũ khí và kỹ năng nổ tung khắp mặt trận!`;
+          return `${count} mục tiêu đang vây quanh ${actor}!`;
         case 'objective_captured':
-          return `TUYỆT VỜI! ${actor} vừa chiếm giữ thành công mục tiêu chiến lược!`;
+          return `${actor} chiếm thành công cứ điểm!`;
         case 'gate_broken':
-          return `CỔNG THÀNH ĐÃ SỤP ĐỔ! Lực lượng tiên phong đang tràn thẳng vào trung tâm!`;
+          return `Biến cố mới: ${scenario}!`;
         case 'counterattack':
-          return `PHA PHẢN CÔNG KHÔNG TƯỞNG đến từ ${actor}! Đối thủ đang bị đẩy văng hoàn toàn!`;
+          return `${actor} phản công cực kỳ chuẩn xác!`;
         case 'ultimate_skill':
-          return `${actor} KÍCH HOẠT ${skill.toUpperCase()}!! Màn hình bùng cháy với sát thương hủy diệt!`;
+          return `${actor} kích hoạt ${skill}!`;
         case 'leader_killed':
-          return `${actor} vừa hạ gục ${target} ngay giữa vòng vây! Quá đẳng cấp!`;
+          return `${actor} hạ gục ${target}!`;
         case 'scenario_end':
-          return `TRẬN ĐẤU KHÉP LẠI! Chiến thắng vang dội gọi tên ${actor} trong ${scenario}!`;
+          return `Chiến thắng thuộc về ${actor}!`;
       }
     }
 
     if (style === 'epic') {
       switch (event) {
         case 'match_start':
-          return `Trống trận vang rền khắp chín tầng mây — ${scenario} chính thức khai màn!`;
+          return `Trống trận vang lên, ${scenario} bắt đầu!`;
         case 'faction_intro':
-          return `Hùng binh ${faction} giương cao chiến kỳ, tiến bước vào chiến địa cổ xưa!`;
+          return `Đại quân ${faction} giương cao chiến kỳ!`;
         case 'boss_intro':
         case 'boss_spawn':
-          return `Bầu trời rạn nứt! Thực thể cổ đại ${target} giáng thế giữa tiếng gầm rung chuyển sơn hà!`;
+          return `${target} giáng thế giữa chiến địa!`;
+        case 'boss_low_hp':
+          return `${target} suy yếu, chỉ còn ${hpPct} phần trăm máu!`;
+        case 'player_low_hp':
+          return `${actor} lâm nguy, còn ${hpPct} phần trăm máu!`;
+        case 'aerial_flip':
+          return `${actor} xoay mình giữa không trung!`;
+        case 'kill_streak':
+          return `${actor} chém hạ ${count} kẻ thù liên tiếp!`;
         case 'army_clash':
-          return `Thiên quân vạn mã giao phong, kiếm khí và ánh lửa phủ kín cả một vùng trời!`;
+          return `${count} địch thủ áp sát giữa bão kiếm!`;
         case 'objective_captured':
-          return `Ánh hào quang chiến thắng bừng sáng khi ${actor} đoạt lấy cứ điểm then chốt!`;
+          return `${actor} đoạt lấy cứ điểm then chốt!`;
         case 'gate_broken':
-          return `Tường thành ngàn năm vỡ tan trước sức mạnh long trời lở đất!`;
+          return `Thế trận rung chuyển: ${scenario}!`;
         case 'counterattack':
-          return `Giữa cơn nguy khốn, ${actor} bùng nổ khí thế nghịch chuyển càn khôn!`;
+          return `${actor} nghịch chuyển tình thế!`;
         case 'ultimate_skill':
-          return `Thiên địa biến sắc! ${actor} giáng xuống tuyệt học ${skill}!`;
+          return `${actor} tung tuyệt học ${skill}!`;
         case 'leader_killed':
-          return `${target} đã ngã xuống trước lưỡi gươm bất khuất của ${actor}!`;
+          return `${target} ngã xuống trước ${actor}!`;
         case 'scenario_end':
-          return `Khúc khải hoàn ngân vang khắp đại lục — ${scenario} đã được ghi vào sử sách!`;
+          return `Khải hoàn gọi tên ${actor}!`;
       }
     }
 
     // Tactical
     switch (event) {
       case 'match_start':
-        return `Chiến dịch ${scenario} bắt đầu. Các đội hình đang triển khai theo đúng lộ trình.`;
+        return `${scenario} bắt đầu triển khai.`;
       case 'faction_intro':
-        return `Đội hình ${faction} kiểm soát hành lang trung lộ và chuẩn bị mở giao tranh.`;
+        return `${faction} kiểm soát trung lộ.`;
       case 'boss_intro':
       case 'boss_spawn':
-        return `Cảnh báo chiến thuật: ${target} đã xuất hiện, cần giữ khoảng cách an toàn khi Boss chuẩn bị tụ lực.`;
+        return `Cảnh báo: ${target} xuất hiện trong tầm chiến.`;
+      case 'boss_low_hp':
+        return `${target} còn ${hpPct} phần trăm máu, dồn sát thương.`;
+      case 'player_low_hp':
+        return `${actor} còn ${hpPct} phần trăm máu, cần rút lui.`;
+      case 'aerial_flip':
+        return `${actor} lộn người né sát thương thành công.`;
+      case 'kill_streak':
+        return `${actor} đạt chuỗi ${count} mục tiêu bị loại.`;
       case 'army_clash':
-        return `Hai cánh quân đang va chạm trực diện, ưu tiên dồn sát thương vào mục tiêu chủ lực.`;
+        return `Có ${count} mục tiêu đang áp sát ${actor}.`;
       case 'objective_captured':
-        return `Đã kiểm soát thành công điểm chiến lược, lợi thế bản đồ nghiêng về phe ta.`;
+        return `${actor} kiểm soát điểm chiến lược.`;
       case 'gate_broken':
-        return `Phòng tuyến cổng thành đã bị xuyên thủng, mở đường tiến vào khu vực trung tâm.`;
+        return `Biến số chiến trường: ${scenario}.`;
       case 'counterattack':
-        return `Đợt phản công chuẩn xác của ${actor} đã bẻ gãy đội hình đối phương.`;
+        return `${actor} phản công phá vỡ đội hình địch.`;
       case 'ultimate_skill':
-        return `${actor} tung chiêu diện rộng ${skill}, gây hiệu ứng vật lý và đẩy lùi hàng loạt mục tiêu.`;
+        return `${actor} dùng ${skill} diện rộng.`;
       case 'leader_killed':
-        return `Mục tiêu ưu tiên ${target} đã bị loại khỏi vòng chiến bởi ${actor}.`;
+        return `${actor} đã loại ${target}.`;
       case 'scenario_end':
-        return `Mục tiêu chiến dịch ${scenario} hoàn tất. Đánh giá hiệu suất chiến đấu đạt chuẩn.`;
+        return `${scenario} hoàn tất.`;
     }
   }
 

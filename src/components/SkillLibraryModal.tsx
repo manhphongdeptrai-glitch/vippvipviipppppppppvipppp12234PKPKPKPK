@@ -79,7 +79,7 @@ export function SkillLibraryModal({
       if (catFilter !== 'all' && sk.category9 !== catFilter) return false;
       if (elemFilter !== 'all' && sk.element !== elemFilter) return false;
       if (rarityFilter !== 'all' && sk.rarity !== rarityFilter) return false;
-      if (onlyRanged && !(sk.slot > 220 || sk.projectileSpeed > 0 || sk.castRange >= 60 || sk.category === 'ranged')) return false;
+      if (onlyRanged && !(sk.slot > 220 || sk.projectileSpeed > 0 || sk.castRange >= 12)) return false;
       if (!q) return true;
       return (
         sk.name.toLowerCase().includes(q) ||
@@ -223,7 +223,7 @@ export function SkillLibraryModal({
                       : 'bg-white/5 text-emerald-300 border-emerald-400/40 hover:bg-white/10'
                   }`}
                 >
-                  Chưởng Tầm Xa 62–73m ({allSkills.filter((s) => s.slot > 220 || s.projectileSpeed > 0 || s.castRange >= 60 || s.category === 'ranged').length})
+                  Chưởng Tầm Xa 10–22m ({allSkills.filter((s) => s.slot > 220 || s.projectileSpeed > 0 || s.castRange >= 12).length})
                 </button>
               </div>
             </div>

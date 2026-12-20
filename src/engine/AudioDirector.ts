@@ -29,7 +29,7 @@ import {
   SkillAudioEngine,
   SkillSoundSignature,
 } from './SkillAudioEngine';
-import { SkillElement } from './SkillCore';
+import { SkillDefinition, SkillElement } from './SkillCore';
 import { AudioKind } from './types_bridge';
 import type { SkillAudioStage } from './audio';
 
@@ -101,6 +101,25 @@ export function resolveWeaponFamily(weaponStyle?: string, charClass?: string): W
   return 'sword';
 }
 
+export interface RecordedDirectorAudioEvent {
+  timeSec: number;
+  domain: 'weapon' | 'movement' | 'boss' | 'legion' | 'ui' | 'skill';
+  action: string;
+  variant?: string;
+  element?: string;
+  skillId?: string;
+  slot?: number;
+  pattern?: string;
+  category9?: string;
+  pitchScale?: number;
+  bassGain?: number;
+  skillName?: string;
+  intensity: number;
+  isBoss?: boolean;
+  isUltimate?: boolean;
+  worldPos?: { x: number; y: number; z: number };
+}
+
 export class AudioDirector {
   public readonly mixer: AudioMixer;
   public readonly music: AdaptiveMusicEngine;
@@ -118,7 +137,61 @@ export class AudioDirector {
   private musicEnvAccum = 0;
   private prevBossPhase: 1 | 2 | 3 = 1;
   private prevVictoryBanner = false;
+
+  // Offline export event recorder (captures every sound the game triggers during offline stepping)
+  private offlineClockFn: (() => number) | null = null;
+  private offlineEvents: RecordedDirectorAudioEvent[] = [];
+  private offlineLastEventByKey = new Map<string, number>();
+
+  public beginOfflineAudioCapture(getTimeSec: () => number) {
+    this.offlineClockFn = getTimeSec;
+    this.offlineEvents = [];
+    this.offlineLastEventByKey.clear();
+    this.mixer.assetBank.beginOfflineCapture(getTimeSec);
+  }
+
+  public drainOfflineAudioEvents(): RecordedDirectorAudioEvent[] {
+    const out = this.offlineEvents.slice();
+    this.offlineEvents.length = 0;
+    this.offlineLastEventByKey.clear();
+    return out;
+  }
+
+  public endOfflineAudioCapture() {
+    const events = this.drainOfflineAudioEvents();
+    const samples = this.mixer.assetBank.endOfflineCapture();
+    this.offlineClockFn = null;
+    return { events, samples };
+  }
+
+  public isOfflineCapturing(): boolean {
+    return this.offlineClockFn !== null;
+  }
+
+  public recordOfflineCustomEvent(ev: Omit<RecordedDirectorAudioEvent, 'timeSec'>) {
+    this.recordOfflineEvent(ev);
+  }
+
+  public drainOfflineBankSamples() {
+    return this.mixer.assetBank.drainOfflineSamples();
+  }
+
+  private recordOfflineEvent(ev: Omit<RecordedDirectorAudioEvent, 'timeSec'>) {
+    if (!this.offlineClockFn || this.offlineEvents.length >= 180000) return;
+    const tSec = Math.max(0, this.offlineClockFn());
+    const key = `${ev.domain}:${ev.action}:${ev.skillId || ev.slot || ev.variant || ''}`;
+    const prevT = this.offlineLastEventByKey.get(key) ?? -1;
+    const minGap = ev.domain === 'skill' || ev.domain === 'boss' ? 0.015 : 0.028;
+    if (tSec - prevT < minGap) return;
+    this.offlineLastEventByKey.set(key, tSec);
+    this.offlineEvents.push({
+      timeSec: tSec,
+      ...ev,
+      ...(ev.worldPos ? { worldPos: { x: ev.worldPos.x, y: ev.worldPos.y, z: ev.worldPos.z } } : {}),
+    });
+  }
   private prevPlayerDead = false;
+  private combatAudioGraceSec = 2.2;
 
   constructor(initialSettings?: Partial<AudioSettings>) {
     this.mixer = new AudioMixer(initialSettings);
@@ -196,6 +269,7 @@ export class AudioDirector {
     if (this.recentCombatTimer > 0) this.recentCombatTimer = Math.max(0, this.recentCombatTimer - dt);
     if (this.bossPhaseTransitionTimer > 0) this.bossPhaseTransitionTimer = Math.max(0, this.bossPhaseTransitionTimer - dt);
     if (this.cinematicTimer > 0) this.cinematicTimer = Math.max(0, this.cinematicTimer - dt);
+    if (this.combatAudioGraceSec > 0) this.combatAudioGraceSec = Math.max(0, this.combatAudioGraceSec - dt);
 
     // 1. Sync Real 3D AudioListener every frame
     this.mixer.updateListener(snap.listenerPos, snap.listenerFwd, snap.listenerUp);
@@ -355,15 +429,43 @@ export class AudioDirector {
       impactForce?: number;
     },
   ) {
-    const key = `wp_${family}_${event}`;
+    // Suppress crude metallic draw/idle/sheathe clanks & initial startup clash burst
+    if (event === 'draw' || event === 'sheathe' || event === 'idle') return;
+    if (
+      this.combatAudioGraceSec > 0 &&
+      (event === 'weapon_clash' || event === 'metal_clash' || event === 'parry_clang' || event === 'shield_block')
+    ) {
+      return;
+    }
+
+    if (this.offlineClockFn) {
+      const isHeavy =
+        event === 'critical_hit' ||
+        event === 'ultimate_attack' ||
+        event === 'heavy_attack' ||
+        event === 'ground_slash' ||
+        event === 'midair_collision' ||
+        event === 'shockwave';
+      this.recordOfflineEvent({
+        domain: 'weapon',
+        action: event,
+        variant: family,
+        intensity: isHeavy ? 0.92 : event === 'perfect_parry' || event === 'weapon_clash' ? 0.8 : 0.58,
+        worldPos: opts?.worldPos,
+      });
+    }
+
+    const bx = opts?.worldPos ? Math.round(opts.worldPos.x / 18) : 0;
+    const bz = opts?.worldPos ? Math.round(opts.worldPos.z / 18) : 0;
+    const key = `wp_${family}_${event}_${bx}_${bz}`;
     const cooldown =
       event === 'weapon_hit' || event === 'punch_flesh' || event === 'kick_flesh' || event === 'sword_slash_hit'
-        ? 45
+        ? 52
         : event === 'weapon_clash' || event === 'metal_clash' || event === 'parry_clang'
-          ? 52
+          ? 85
           : event === 'midair_collision' || event === 'shockwave'
-            ? 85
-            : 55;
+            ? 80
+            : 58;
 
     this.markCombatActivity(3.0);
     const spec = WEAPON_PROFILES[family];
@@ -510,13 +612,6 @@ export class AudioDirector {
       return;
     }
 
-    // 1. Draw / Sheathe / Idle
-    if (event === 'draw' || event === 'sheathe' || event === 'idle') {
-      this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * (event === 'draw' ? 1.15 : 0.85), 0.16, 0.08);
-      this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', spec.whooshCutHz, spec.whooshCutHz * 1.4, 0.06);
-      return;
-    }
-
     // 2. Charge / Release
     if (event === 'weapon_charge') {
       this.spawnToneSweep(ctx, input, now, baseHz * 0.8, baseHz * 2.2, 0.42, 'sine', 0.12);
@@ -538,6 +633,7 @@ export class AudioDirector {
     }
 
     // 3. Shield Block / Perfect Parry / Parry Clang / Weapon Clash / Metal Clash / Weapon Break
+    // True steel harmonics + heavy sub punch + blade air shear (ZERO hollow wooden stick knocks)
     if (
       event === 'shield_block' ||
       event === 'perfect_parry' ||
@@ -556,14 +652,14 @@ export class AudioDirector {
         groupKey: isParry ? 'parry_imp_smp' : 'clash_imp_smp',
         maxGroupPolyphony: 5,
       });
-      const ringHz = isParry ? 2550 : isClash ? 2180 : 620;
-      this.spawnMetallicShimmer(ctx, input, now, ringHz * pitch, isParry || isClash ? 0.46 : 0.28, (isParry ? 0.26 : isClash ? 0.24 : 0.15) * forceScale);
-      if (isClash || isParry) {
-        this.spawnMetallicShimmer(ctx, input, now, 3260 * pitch, 0.34, 0.18 * forceScale);
-        this.spawnMetallicShimmer(ctx, input, now, 1340 * pitch, 0.36, 0.16 * forceScale);
+      const ringHz = (isParry ? 1980 : isClash ? 1560 : 620) * pitch;
+      this.spawnToneSweep(ctx, input, now, isParry ? 112 : 94, 28, 0.22, 'sine', (isParry ? 0.24 : 0.19) * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now, ringHz, isParry ? 0.34 : 0.24, (isParry ? 0.14 : 0.1) * forceScale);
+      this.spawnMetallicShimmer(ctx, input, now + 0.008, ringHz * 1.49, isParry ? 0.3 : 0.21, (isParry ? 0.09 : 0.07) * forceScale);
+      if (lod === 'near') {
+        this.spawnMetallicShimmer(ctx, input, now + 0.015, ringHz * 2.18, 0.18, 0.05 * forceScale);
       }
-      this.spawnToneSweep(ctx, input, now, isParry ? 380 : isClash ? 310 : 185, 52, 0.2, 'triangle', (isClash ? 0.22 : 0.18) * forceScale);
-      this.spawnFilteredNoise(ctx, input, now, 0.16, 'highpass', 2100, 750, (isClash ? 0.18 : 0.13) * forceScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.15, 'bandpass', 2400, 640, (isClash ? 0.14 : 0.11) * forceScale);
       return;
     }
 
@@ -623,53 +719,52 @@ export class AudioDirector {
     const swingDur = spin ? 0.34 : heavy ? 0.26 : 0.15;
 
     if (family === 'bow') {
-      // Twang + rapid air arrow zip
-      this.spawnToneSweep(ctx, input, now, 520 * pitch, 190, 0.14, 'triangle', 0.13);
-      this.spawnFilteredNoise(ctx, input, now, 0.15, 'highpass', 2400, 1100, 0.11);
+      // Resonant string release + rapid air arrow zip
+      this.spawnToneSweep(ctx, input, now, 460 * pitch, 175, 0.14, 'sine', 0.13);
+      this.spawnFilteredNoise(ctx, input, now, 0.15, 'highpass', 2400, 1100, 0.12);
     } else if (family === 'rifle') {
-      // Sharp gunpowder transient + metallic bolt snap
-      this.spawnToneSweep(ctx, input, now, 280 * pitch, 48, 0.16, 'sawtooth', 0.2);
+      // Sharp gunpowder transient + low pressure blast
+      this.spawnToneSweep(ctx, input, now, 260 * pitch, 44, 0.16, 'sawtooth', 0.2);
       this.spawnFilteredNoise(ctx, input, now, 0.18, 'bandpass', 2600, 420, 0.19);
     } else {
-      // Air whoosh + weapon pitch body + optional blade edge shimmer
+      // Clean aerodynamic air whoosh + warm sine swing body + subtle blade edge shimmer (no stick knock)
       const startCut = spec.whooshCutHz * (heavy ? 0.78 : 1.18) * pitch;
       const endCut = startCut * (event === 'air_slash' ? 1.45 : 0.35);
-      this.spawnFilteredNoise(ctx, input, now, swingDur, 'bandpass', startCut, endCut, heavy ? 0.16 : 0.12);
+      this.spawnFilteredNoise(ctx, input, now, swingDur, 'bandpass', startCut, endCut, heavy ? 0.18 : 0.14);
       this.spawnToneSweep(
         ctx,
         input,
         now,
-        baseHz * (heavy ? 0.95 : 1.35),
-        Math.max(45, baseHz * 0.32),
+        baseHz * (heavy ? 0.85 : 1.15),
+        Math.max(42, baseHz * 0.32),
         swingDur * 0.9,
-        heavy ? 'sawtooth' : 'triangle',
-        0.12 * Math.min(1.3, spec.weight),
+        heavy ? 'sawtooth' : 'sine',
+        0.11 * Math.min(1.3, spec.weight),
       );
       if (lod === 'near' && (spec.hasEnergy || heavy || spin)) {
-        this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch, swingDur * 0.8, 0.055);
+        this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch, swingDur * 0.8, 0.065);
       }
       if (event === 'ground_slash') {
-        this.spawnToneSweep(ctx, input, now + 0.04, 110, 36, 0.24, 'sine', 0.16);
+        this.spawnToneSweep(ctx, input, now + 0.04, 108, 34, 0.24, 'sine', 0.18);
       }
     }
   }
 
   // =========================================================================
-  // PART 4: ULTRA MOVEMENT & FLIGHT AUDIO (25 Actions + Surface Footsteps)
+  // PART 4: ULTRA MOVEMENT & FLIGHT AUDIO (28+ Actions + Surface Footsteps)
   // =========================================================================
   public playFootstep(surface: SurfaceMaterial, speed: number, worldPos?: { x: number; y: number; z: number }) {
-    if (!this.mixer.canTrigger('footstep', 130)) return;
-    const route = this.mixer.allocateRoute('movement', 0.18, {
+    if (!this.mixer.canTrigger('footstep', 185)) return;
+    const route = this.mixer.allocateRoute('movement', 0.16, {
       worldPos,
       priority: 3,
       reverbSend: 0.12,
     });
     if (!route) return;
     const { ctx, now, input } = route;
-    const vScale = Math.min(1.35, 0.5 + speed / 24);
-    const jitter = 0.9 + Math.random() * 0.2;
+    const vScale = Math.min(1.25, 0.45 + speed / 26);
+    const jitter = 0.92 + Math.random() * 0.16;
 
-    // Try real CC0 footstep sample first (anti-repeat variation engine)
     const sampled = this.mixer.assetBank.playCategorySample(ctx, input, 'FOOTSTEPS', undefined, {
       gain: Math.min(0.65, 0.34 * vScale),
       pitchMin: 0.9,
@@ -680,17 +775,17 @@ export class AudioDirector {
     if (sampled) return;
 
     if (surface === 'water') {
-      this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 1500 * jitter, 460, 0.11 * vScale);
-      this.spawnToneSweep(ctx, input, now, 320 * jitter, 140, 0.09, 'sine', 0.06 * vScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.14, 'bandpass', 1400 * jitter, 420, 0.1 * vScale);
+      this.spawnToneSweep(ctx, input, now, 280 * jitter, 120, 0.09, 'sine', 0.05 * vScale);
     } else if (surface === 'stone' || surface === 'metal') {
-      this.spawnToneSweep(ctx, input, now, (surface === 'metal' ? 240 : 140) * jitter, 46, 0.08, 'triangle', 0.09 * vScale);
-      this.spawnFilteredNoise(ctx, input, now, 0.06, 'highpass', 1600, 900, 0.05 * vScale);
+      // Soft muffled boot thump + quiet grit brush (never rapid dry triangle tapping)
+      this.spawnToneSweep(ctx, input, now, (surface === 'metal' ? 112 : 84) * jitter, 32, 0.075, 'sine', 0.065 * vScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.06, 'bandpass', 680, 260, 0.038 * vScale);
     } else if (surface === 'snow' || surface === 'sand') {
-      this.spawnFilteredNoise(ctx, input, now, 0.11, 'bandpass', 2400 * jitter, 1100, 0.08 * vScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.1, 'bandpass', 1600 * jitter, 720, 0.065 * vScale);
     } else {
-      // Grass / dirt crisp step
-      this.spawnFilteredNoise(ctx, input, now, 0.08, 'bandpass', 1100 * jitter, 420, 0.075 * vScale);
-      this.spawnToneSweep(ctx, input, now, 105 * jitter, 44, 0.06, 'sine', 0.05 * vScale);
+      this.spawnFilteredNoise(ctx, input, now, 0.08, 'bandpass', 780 * jitter, 310, 0.06 * vScale);
+      this.spawnToneSweep(ctx, input, now, 86 * jitter, 36, 0.06, 'sine', 0.045 * vScale);
     }
   }
 
@@ -699,10 +794,33 @@ export class AudioDirector {
     surface: SurfaceMaterial = this.surfaceMat,
     opts?: SpatialEmitOptions,
   ) {
-    if (!this.mixer.canTrigger(`mv_${action}`, 65)) return;
-    const isHigh = action === 'meteor_landing' || action === 'heavy_landing' || action === 'teleport';
-    const route = this.mixer.allocateRoute('character', isHigh ? 0.52 : 0.3, {
-      priority: isHigh ? 7 : 5,
+    if (this.offlineClockFn) {
+      const isStrong =
+        action === 'meteor_landing' ||
+        action === 'heavy_landing' ||
+        action === 'teleport' ||
+        action === 'dash' ||
+        action === 'god_movement' ||
+        action === 'triple_sky_flip' ||
+        action === 'barrel_roll_slash' ||
+        action === 'backflip_kick';
+      this.recordOfflineEvent({
+        domain: 'movement',
+        action,
+        variant: surface,
+        intensity: isStrong ? 0.88 : 0.65,
+        worldPos: opts?.worldPos,
+      });
+    }
+    if (!this.mixer.canTrigger(`mv_${action}`, 45)) return;
+    const isHigh =
+      action === 'meteor_landing' ||
+      action === 'heavy_landing' ||
+      action === 'teleport' ||
+      action === 'god_movement' ||
+      action === 'triple_sky_flip';
+    const route = this.mixer.allocateRoute('character', isHigh ? 0.62 : 0.34, {
+      priority: isHigh ? 8 : 6,
       ...opts,
     });
     if (!route) return;
@@ -714,7 +832,8 @@ export class AudioDirector {
       case 'extreme_sprint': {
         this.playFootstep(surface, action === 'extreme_sprint' ? 28 : 14, opts?.worldPos);
         if (action !== 'normal_run') {
-          this.spawnFilteredNoise(ctx, input, now, 0.22, 'bandpass', 1600, 520, action === 'extreme_sprint' ? 0.14 : 0.08);
+          this.spawnFilteredNoise(ctx, input, now, 0.28, 'bandpass', 1900, 480, action === 'extreme_sprint' ? 0.17 : 0.1);
+          this.spawnToneSweep(ctx, input, now, 220 * dopplerScale, 520 * dopplerScale, 0.2, 'sine', action === 'extreme_sprint' ? 0.12 : 0.07);
         }
         break;
       }
@@ -722,61 +841,143 @@ export class AudioDirector {
       case 'double_jump':
       case 'triple_jump':
       case 'wall_jump': {
-        const tier = action === 'triple_jump' ? 1.4 : action === 'double_jump' ? 1.2 : 1.0;
-        this.spawnFilteredNoise(ctx, input, now, 0.26, 'bandpass', 540 * tier, 2400 * tier, 0.12);
-        this.spawnToneSweep(ctx, input, now, 150 * tier * dopplerScale, 580 * tier, 0.24, 'triangle', 0.11);
+        const tier = action === 'triple_jump' ? 1.45 : action === 'double_jump' ? 1.2 : action === 'wall_jump' ? 1.12 : 1.0;
+        this.spawnFilteredNoise(ctx, input, now, 0.28, 'bandpass', 540 * tier, 2500 * tier, 0.14);
+        this.spawnToneSweep(ctx, input, now, 155 * tier * dopplerScale, 620 * tier, 0.25, 'sine', 0.13);
+        if (tier >= 1.2) {
+          this.spawnMetallicShimmer(ctx, input, now + 0.03, 980 * tier, 0.18, 0.06);
+        }
+        break;
+      }
+      case 'parkour_vault': {
+        // Vault crisp cloth whip + nimble upward launch
+        this.spawnFilteredNoise(ctx, input, now, 0.18, 'bandpass', 920, 2600, 0.13);
+        this.spawnToneSweep(ctx, input, now, 240 * dopplerScale, 680 * dopplerScale, 0.16, 'triangle', 0.1);
+        this.spawnToneSweep(ctx, input, now + 0.04, 110, 48, 0.12, 'sine', 0.09);
+        break;
+      }
+      case 'frontflip': {
+        // Forward 360° Somersault: crisp ascending wind arc + harmonic air shimmer
+        this.spawnFilteredNoise(ctx, input, now, 0.34, 'bandpass', 520, 2600, 0.16);
+        this.spawnToneSweep(ctx, input, now, 220 * dopplerScale, 760 * dopplerScale, 0.22, 'sine', 0.12);
+        this.spawnToneSweep(ctx, input, now + 0.16, 480 * dopplerScale, 210, 0.18, 'triangle', 0.08);
         break;
       }
       case 'backflip':
-      case 'frontflip':
+      case 'backflip_kick': {
+        // Backflip Corkscrew Kick: inverted wind-whip + high-velocity crescent kick crack
+        this.spawnFilteredNoise(ctx, input, now, 0.36, 'bandpass', 1950, 560, 0.16);
+        this.spawnToneSweep(ctx, input, now, 640 * dopplerScale, 260 * dopplerScale, 0.18, 'triangle', 0.11);
+        this.spawnToneSweep(ctx, input, now + 0.14, 142, 42, 0.22, 'sine', 0.17);
+        this.spawnMetallicShimmer(ctx, input, now + 0.12, 1640 * dopplerScale, 0.24, 0.09);
+        break;
+      }
+      case 'barrel_roll_slash': {
+        // 720° Barrel Roll Vortex Slash: dual spinning rotor gusts + twin razor blade edges
+        [0, 0.14].forEach((off, idx) => {
+          this.spawnFilteredNoise(ctx, input, now + off, 0.24, 'bandpass', 880 + idx * 420, 3200, 0.17);
+          this.spawnToneSweep(ctx, input, now + off, (340 + idx * 140) * dopplerScale, 920 * dopplerScale, 0.18, 'sawtooth', 0.1);
+          this.spawnMetallicShimmer(ctx, input, now + off + 0.03, (1750 + idx * 350) * dopplerScale, 0.2, 0.085);
+        });
+        break;
+      }
+      case 'triple_sky_flip': {
+        // Triple Somersault Meteor: 3 rising harmonic flip pulses + sky-drop shockwave slam
+        [0, 0.15, 0.3].forEach((off, idx) => {
+          const mul = 1 + idx * 0.28;
+          this.spawnFilteredNoise(ctx, input, now + off, 0.18, 'bandpass', 650 * mul, 2800 * mul, 0.14);
+          this.spawnToneSweep(ctx, input, now + off, 280 * mul * dopplerScale, 740 * mul * dopplerScale, 0.15, 'sine', 0.11);
+        });
+        this.spawnToneSweep(ctx, input, now + 0.44, 132, 30, 0.42, 'sine', 0.24);
+        this.spawnFilteredNoise(ctx, input, now + 0.44, 0.36, 'lowpass', 1200, 95, 0.19);
+        break;
+      }
+      case 'aerial_spin': {
+        // Cyclone aerial spin slash
+        this.spawnFilteredNoise(ctx, input, now, 0.36, 'bandpass', 960, 2900, 0.16);
+        this.spawnToneSweep(ctx, input, now, 310 * dopplerScale, 780 * dopplerScale, 0.28, 'sine', 0.12);
+        this.spawnMetallicShimmer(ctx, input, now + 0.05, 1860 * dopplerScale, 0.26, 0.08);
+        break;
+      }
       case 'spiral_flight': {
-        this.spawnFilteredNoise(ctx, input, now, 0.28, 'bandpass', 720, 2100, 0.11);
-        this.spawnToneSweep(ctx, input, now, 280, 620, 0.14, 'sine', 0.08);
+        // Vortex corkscrew jet climb
+        this.spawnFilteredNoise(ctx, input, now, 0.42, 'bandpass', 680, 2600, 0.15);
+        this.spawnToneSweep(ctx, input, now, 240 * dopplerScale, 820 * dopplerScale, 0.36, 'triangle', 0.11);
+        this.spawnToneSweep(ctx, input, now + 0.08, 360 * dopplerScale, 960 * dopplerScale, 0.3, 'sine', 0.09);
         break;
       }
       case 'wall_run': {
-        this.spawnFilteredNoise(ctx, input, now, 0.18, 'bandpass', 1400, 720, 0.1);
-        this.spawnToneSweep(ctx, input, now, 160, 88, 0.12, 'triangle', 0.07);
+        this.spawnFilteredNoise(ctx, input, now, 0.22, 'bandpass', 1350, 620, 0.12);
+        this.spawnToneSweep(ctx, input, now, 128, 64, 0.14, 'sine', 0.09);
         break;
       }
       case 'slide': {
-        this.spawnFilteredNoise(ctx, input, now, 0.3, 'bandpass', 2500, 740, 0.13);
-        this.spawnToneSweep(ctx, input, now, 360, 130, 0.24, 'triangle', 0.07);
+        // High-speed jet slide friction + turbine hiss
+        this.spawnFilteredNoise(ctx, input, now, 0.34, 'bandpass', 2400, 640, 0.16);
+        this.spawnToneSweep(ctx, input, now, 320 * dopplerScale, 110, 0.26, 'sine', 0.11);
         break;
       }
       case 'dash':
       case 'high_speed_dash': {
-        const boost = action === 'high_speed_dash' ? 1.35 : 1.0;
-        this.spawnFilteredNoise(ctx, input, now, 0.24, 'bandpass', 2600 * boost, 340, 0.15 * boost);
-        this.spawnToneSweep(ctx, input, now, 380 * boost, 68, 0.2, 'sawtooth', 0.12);
+        const boost = action === 'high_speed_dash' ? 1.38 : 1.0;
+        this.spawnFilteredNoise(ctx, input, now, 0.26, 'bandpass', 2600 * boost, 340, 0.17 * boost);
+        this.spawnToneSweep(ctx, input, now, 360 * boost * dopplerScale, 68, 0.22, 'sawtooth', 0.13);
+        this.spawnMetallicShimmer(ctx, input, now, 1950 * dopplerScale, 0.18, 0.07);
         break;
       }
       case 'teleport': {
-        this.spawnToneSweep(ctx, input, now, 1120, 210, 0.22, 'sine', 0.15);
-        this.spawnFilteredNoise(ctx, input, now, 0.18, 'highpass', 2000, 520, 0.09);
+        // Sonic Wing Blitz Dash (Thuấn Di Tia Chớp): supersonic boom crack + high-energy wing rush
+        this.spawnToneSweep(ctx, input, now, 1240 * dopplerScale, 190, 0.26, 'sine', 0.17);
+        this.spawnToneSweep(ctx, input, now, 95, 34, 0.24, 'sine', 0.16);
+        this.spawnFilteredNoise(ctx, input, now, 0.22, 'bandpass', 3200, 580, 0.15);
+        this.spawnMetallicShimmer(ctx, input, now + 0.03, 2120 * dopplerScale, 0.22, 0.08);
         break;
       }
       case 'grappling_hook': {
-        this.spawnFilteredNoise(ctx, input, now, 0.16, 'highpass', 1900, 3600, 0.1);
-        this.spawnToneSweep(ctx, input, now, 540, 1380, 0.16, 'square', 0.08);
+        // Electromagnetic grapple cable launch + metallic latch + zip reel
+        this.spawnFilteredNoise(ctx, input, now, 0.16, 'highpass', 1800, 3800, 0.12);
+        this.spawnToneSweep(ctx, input, now, 480 * dopplerScale, 1460 * dopplerScale, 0.16, 'triangle', 0.11);
+        this.spawnMetallicShimmer(ctx, input, now + 0.09, 2280, 0.16, 0.08);
         break;
       }
       case 'free_flight':
       case 'high_speed_flight':
       case 'hovering':
-      case 'aerial_chase': {
-        const hi = action === 'high_speed_flight' || action === 'aerial_chase';
-        this.spawnFilteredNoise(ctx, input, now, 0.34, 'bandpass', hi ? 1300 : 720, hi ? 560 : 380, hi ? 0.11 : 0.06);
-        this.spawnToneSweep(ctx, input, now, hi ? 290 : 190, hi ? 420 : 230, 0.28, 'sine', 0.07);
+      case 'aerial_chase':
+      case 'pursuit_lock':
+      case 'world_travel': {
+        const hi = action === 'high_speed_flight' || action === 'aerial_chase' || action === 'world_travel';
+        const isHover = action === 'hovering';
+        const isLock = action === 'pursuit_lock';
+        this.spawnFilteredNoise(ctx, input, now, isHover ? 0.36 : 0.38, 'bandpass', hi ? 1600 : 720, hi ? 620 : 380, hi ? 0.15 : 0.09);
+        this.spawnToneSweep(ctx, input, now, (hi ? 310 : isHover ? 165 : 220) * dopplerScale, (hi ? 680 : isHover ? 220 : 480) * dopplerScale, 0.3, 'sine', hi ? 0.11 : 0.09);
+        if (isLock || action === 'aerial_chase') {
+          this.spawnMetallicShimmer(ctx, input, now, 1320 * dopplerScale, 0.22, 0.08);
+        }
+        break;
+      }
+      case 'shadow_step': {
+        // Dark phantom blur swoosh + low void phase
+        this.spawnFilteredNoise(ctx, input, now, 0.28, 'bandpass', 1400, 280, 0.14);
+        this.spawnToneSweep(ctx, input, now, 180 * dopplerScale, 58, 0.24, 'sawtooth', 0.11);
+        break;
+      }
+      case 'god_movement': {
+        // Golden Aura Godspeed Surge: heroic brass harmonic swell + sonic shockwave
+        this.spawnToneSweep(ctx, input, now, 110, 36, 0.44, 'sine', 0.22);
+        this.spawnToneSweep(ctx, input, now, 261.6 * dopplerScale, 523.2 * dopplerScale, 0.42, 'triangle', 0.14);
+        this.spawnMetallicShimmer(ctx, input, now + 0.05, 1568, 0.45, 0.11);
+        this.spawnFilteredNoise(ctx, input, now, 0.46, 'bandpass', 920, 3100, 0.16);
         break;
       }
       case 'water_running': {
-        this.playFootstep('water', 18, opts?.worldPos);
+        this.playFootstep('water', 20, opts?.worldPos);
+        this.spawnFilteredNoise(ctx, input, now, 0.22, 'bandpass', 1800, 540, 0.11);
         break;
       }
       case 'meteor_descent': {
-        this.spawnFilteredNoise(ctx, input, now, 0.38, 'bandpass', 1800, 320, 0.16);
-        this.spawnToneSweep(ctx, input, now, 420, 95, 0.35, 'sawtooth', 0.13);
+        this.spawnFilteredNoise(ctx, input, now, 0.4, 'bandpass', 2000, 320, 0.18);
+        this.spawnToneSweep(ctx, input, now, 460 * dopplerScale, 95, 0.36, 'sawtooth', 0.14);
         break;
       }
       case 'meteor_landing':
@@ -787,8 +988,8 @@ export class AudioDirector {
         if (isMeteor) {
           this.playCinematicImpact('meteor', opts?.worldPos, 1.15);
         }
-        this.spawnToneSweep(ctx, input, now, isMeteor ? 145 : isHeavy ? 115 : 92, 34, isHeavy ? 0.34 : 0.15, 'sine', isHeavy ? 0.2 : 0.11);
-        this.spawnFilteredNoise(ctx, input, now, isHeavy ? 0.32 : 0.14, 'lowpass', isHeavy ? 1100 : 580, 85, isHeavy ? 0.16 : 0.09);
+        this.spawnToneSweep(ctx, input, now, isMeteor ? 145 : isHeavy ? 115 : 88, 30, isHeavy ? 0.36 : 0.16, 'sine', isHeavy ? 0.22 : 0.11);
+        this.spawnFilteredNoise(ctx, input, now, isHeavy ? 0.34 : 0.14, 'lowpass', isHeavy ? 1100 : 520, 85, isHeavy ? 0.17 : 0.08);
         break;
       }
     }
@@ -820,6 +1021,16 @@ export class AudioDirector {
     isBoss = true,
     worldPos?: { x: number; y: number; z: number },
   ) {
+    if (this.offlineClockFn) {
+      this.recordOfflineEvent({
+        domain: 'boss',
+        action: stage,
+        variant: creatureKind,
+        isBoss,
+        intensity: isBoss ? 0.98 : 0.68,
+        worldPos,
+      });
+    }
     if (stage === 'sky_drop') {
       const route = this.mixer.allocateRoute('combat', 0.42, {
         worldPos,
@@ -933,23 +1144,38 @@ export class AudioDirector {
   }
 
   public playLegionClash(worldPos: { x: number; y: number; z: number }) {
-    const route = this.mixer.allocateRoute('weapons', 0.22, {
+    if (this.offlineClockFn) {
+      this.recordOfflineEvent({
+        domain: 'legion',
+        action: 'clash',
+        intensity: 0.38,
+        worldPos,
+      });
+    }
+    const route = this.mixer.allocateRoute('weapons', 0.26, {
       worldPos,
       priority: 2,
-      maxDistance: 68,
-      reverbSend: 0.2,
+      maxDistance: 58,
+      reverbSend: 0.22,
       throttleKey: 'legion_clash',
-      throttleMs: 165,
+      throttleMs: 440,
     });
     if (!route) return;
     const { ctx, now, input } = route;
-    const ring = 1450 + Math.random() * 680;
-    this.spawnMetallicShimmer(ctx, input, now, ring, 0.18, 0.065);
-    this.spawnToneSweep(ctx, input, now, 140, 54, 0.12, 'triangle', 0.07);
-    this.spawnFilteredNoise(ctx, input, now, 0.11, 'highpass', 1900, 750, 0.055);
+    // Warm distant war drum & muffled blade wind — NO repetitive dry stick clacking
+    this.spawnToneSweep(ctx, input, now, 78, 32, 0.18, 'sine', 0.055);
+    this.spawnFilteredNoise(ctx, input, now, 0.18, 'bandpass', 960, 320, 0.048);
+    this.spawnMetallicShimmer(ctx, input, now + 0.02, 1380 + Math.random() * 440, 0.16, 0.028);
   }
 
   public playUiSfx(kind: UiAudioKind) {
+    if (this.offlineClockFn) {
+      this.recordOfflineEvent({
+        domain: 'ui',
+        action: kind,
+        intensity: kind === 'level_up' || kind === 'immortal' || kind === 'berserk' ? 0.85 : 0.45,
+      });
+    }
     const isHeroic = kind === 'level_up' || kind === 'berserk' || kind === 'immortal' || kind === 'upgrade';
     const route = this.mixer.allocateRoute(isHeroic ? 'cinematic' : 'ui', isHeroic ? 0.72 : 0.28, {
       priority: 9,
@@ -1074,7 +1300,46 @@ export class AudioDirector {
       typeof elementOrHint === 'string'
         ? { element: elementOrHint, pitchScale, isUltimate }
         : elementOrHint;
+    if (this.offlineClockFn) {
+      this.recordOfflineEvent({
+        domain: 'skill',
+        action: stage,
+        element: hint.element || 'cosmic',
+        skillId: hint.skillId,
+        slot: hint.slot,
+        pattern: hint.pattern,
+        category9: hint.category9,
+        pitchScale: hint.pitchScale,
+        bassGain: hint.bassGain,
+        skillName: hint.skillName,
+        isUltimate: Boolean(hint.isUltimate || isUltimate),
+        intensity: stage === 'explosion' || stage === 'impact' || stage === 'shockwave' ? 0.96 : 0.68,
+        worldPos: typeof posOrDist === 'object' ? posOrDist : undefined,
+      });
+    }
     this.skills.playSkillStage(stage, hint, posOrDist);
+  }
+
+  public playSkillDefinitionStage(
+    stage: SkillAudioStage,
+    def: SkillDefinition,
+    posOrDist: { x: number; y: number; z: number } | number = 0,
+  ) {
+    this.playSkillStage(
+      stage,
+      {
+        element: def.element,
+        pattern: def.vfx.pattern,
+        isUltimate: def.category9 === 'ultimate',
+        pitchScale: def.audio.pitchScale,
+        bassGain: def.audio.bassGain,
+        skillName: def.name,
+        skillId: def.skillId,
+        slot: def.slot,
+        category9: def.category9,
+      },
+      posOrDist,
+    );
   }
 
   public previewSkillSignature(sig: SkillSoundSignature, worldPos?: { x: number; y: number; z: number }) {
@@ -1247,10 +1512,12 @@ export class AudioDirector {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(Math.max(120, hz), now);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(100, hz * 1.18), now + dur);
-    g.gain.setValueAtTime(Math.max(0.001, peakGain), now);
-    g.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+    const safePeak = Math.max(0.001, Math.min(0.09, peakGain * 0.45));
+    osc.frequency.setValueAtTime(Math.max(120, Math.min(2600, hz)), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(100, Math.min(2800, hz * 1.1)), now + dur);
+    g.gain.setValueAtTime(0.0008, now);
+    g.gain.linearRampToValueAtTime(safePeak, now + Math.min(0.015, dur * 0.2));
+    g.gain.exponentialRampToValueAtTime(0.0004, now + dur);
     osc.connect(g).connect(dest);
     osc.start(now);
     osc.stop(now + dur + 0.03);

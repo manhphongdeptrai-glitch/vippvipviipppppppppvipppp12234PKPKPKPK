@@ -309,6 +309,8 @@ export class BattleDialogueDirector {
   private playbackToken = 0;
   private subtitleTimer: number | null = null;
   private conversationTimers: number[] = [];
+  private geminiLiteReady: boolean | null = null;
+  private geminiFlashReady: boolean | null = null;
 
   // Cooldown & repetition control
   private readonly charCooldowns = new Map<string, number>();
@@ -398,6 +400,10 @@ export class BattleDialogueDirector {
     }
   }
 
+  public isSpeaking(): boolean {
+    return this.activeVoiceNodes.length > 0 || this.inFlightTts;
+  }
+
   private async bootstrapData() {
     try {
       const [vRes, cRes] = await Promise.all([
@@ -416,13 +422,16 @@ export class BattleDialogueDirector {
         const chains = (await cRes.json()) as ConversationChain[];
         if (Array.isArray(chains)) this.conversations = chains;
       }
-      // Pre-warm the 4 highest-traffic battle categories without blocking startup
+      // Pre-warm the 8 highest-traffic battle categories without blocking startup
       void Promise.all([
         this.ensureCategoryLoaded('taunt_insult'),
         this.ensureCategoryLoaded('boss_fight'),
         this.ensureCategoryLoaded('chase_flee'),
         this.ensureCategoryLoaded('mass_brawl'),
         this.ensureCategoryLoaded('ally_call'),
+        this.ensureCategoryLoaded('hurt_pain'),
+        this.ensureCategoryLoaded('kill_steal'),
+        this.ensureCategoryLoaded('fly_jump_dash'),
       ]);
     } catch {
       // Gracefully operate offline if JSON fetch fails temporarily
@@ -634,19 +643,19 @@ export class BattleDialogueDirector {
   private getAllowedProfanityRange(): [number, number] {
     switch (this.intensityState) {
       case 'NORMAL':
-        return [0, 1];
-      case 'AGGRESSIVE':
-        return [0, 2];
-      case 'INTENSE':
         return [1, 3];
+      case 'AGGRESSIVE':
+        return [1, 3];
+      case 'INTENSE':
+        return [2, 3];
       case 'CHAOTIC':
       case 'BOSS_RAGE':
       case 'FINAL_BATTLE':
-        return [1, 3];
+        return [2, 3];
       case 'VICTORY':
-        return [0, 3];
+        return [1, 3];
       default:
-        return [0, 2];
+        return [1, 3];
     }
   }
 
@@ -672,22 +681,28 @@ export class BattleDialogueDirector {
       return null;
     }
 
-    // Cooldown Manager (per character + per event + global pacing)
+    // Cooldown Manager tuned for lively multi-character turn-taking
     const charKey = params.speakerId;
     const lastChar = this.charCooldowns.get(charKey) ?? -99999;
-    if (!params.force && nowMs - lastChar < (params.role === 'player' ? 4200 : 6500)) {
+    if (!params.force && nowMs - lastChar < (params.role === 'player' ? 2400 : 3200)) {
       this.linesBlockedCooldown++;
       return null;
     }
 
     const lastEv = this.eventCooldowns.get(params.event) ?? -99999;
-    const evGap = params.event.startsWith('BOSS_') ? 3400 : 2800;
+    const evGap = params.event.startsWith('BOSS_') ? 1800 : 1200;
     if (!params.force && nowMs - lastEv < evGap) {
       this.linesBlockedCooldown++;
       return null;
     }
 
-    const minGlobalGap = prio <= 2 ? 1200 : this.isCommentatorSpeaking?.() ? 4500 : 2600;
+    // Strict turn-taking: wait cleanly if commentator or another fighter is speaking
+    if (this.isCommentatorSpeaking?.() || this.isSpeaking()) {
+      this.linesBlockedPriority++;
+      return null;
+    }
+
+    const minGlobalGap = prio <= 2 ? 1600 : 2600;
     if (!params.force && nowMs - this.lastGlobalTriggerMs < minGlobalGap) {
       this.linesBlockedPriority++;
       return null;
@@ -717,19 +732,26 @@ export class BattleDialogueDirector {
     const voice = this.resolveVoiceForSpeaker(params.speakerId, params.gender);
     const [minProf, maxProf] = this.getAllowedProfanityRange();
 
-    // Smart selection + fuzzy repetition prevention
-    const startIdx = Math.floor(Math.random() * pool.length);
+    // Strongly prefer Vietnamese high-intensity battle lines from /DIALOGUE/ so fighters never silently drop to polite/English lines
+    const viHighPool = pool.filter(
+      (c) => c.language === 'vi' && c.profanityLevel >= minProf && c.profanityLevel <= maxProf,
+    );
+    const activePool = viHighPool.length > 0 ? viHighPool : pool.filter((c) => c.language === 'vi');
+    const finalPool = activePool.length > 0 ? activePool : pool;
+
+    // Smart selection + fuzzy repetition prevention across up to 48 attempts
+    const startIdx = Math.floor(Math.random() * finalPool.length);
     let chosen: DialogueLineItem | null = null;
-    for (let attempt = 0; attempt < 18; attempt++) {
-      const cand = pool[(startIdx + attempt * 17) % pool.length];
-      if (params.gender && cand.gender !== params.gender && attempt < 10) continue;
-      if ((cand.profanityLevel < minProf || cand.profanityLevel > maxProf) && attempt < 12) continue;
+    const maxAttempts = Math.min(48, finalPool.length * 2);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const cand = finalPool[(startIdx + attempt * 17) % finalPool.length];
+      if (params.gender && cand.gender !== params.gender && attempt < 18) continue;
 
       const norm = normalizeForDedup(cand.text);
       const repeated = this.recentHistory.some(
         (h) => h.id === cand.id || h.norm === norm || bigramSimilarity(h.norm, norm) > 0.72,
       );
-      if (repeated) {
+      if (repeated && attempt < maxAttempts - 4) {
         this.linesBlockedDedup++;
         continue;
       }
@@ -768,12 +790,19 @@ export class BattleDialogueDirector {
       void this.playLineWithTts(chosen, voice, params.role, prio, dist);
     }
 
-    // Occasional natural multi-character A -> B -> C conversation chain in intense battles
+    // Frequent natural multi-character A -> B -> C conversation chains in intense battles
     if (
       params.role !== 'boss' &&
       this.conversations.length > 0 &&
-      nowMs - this.lastConversationMs > 16000 &&
-      (params.event === 'MASS_BATTLE_CHAOS' || params.event === 'BOSS_RAGE' || params.event === 'ALLY_STEAL_KILL' || params.event === 'PLAYER_START_CHASE' || params.event === 'SIEGE_GATE_BREAK')
+      nowMs - this.lastConversationMs > 7500 &&
+      (params.event === 'MASS_BATTLE_CHAOS' ||
+        params.event === 'BOSS_RAGE' ||
+        params.event === 'ALLY_STEAL_KILL' ||
+        params.event === 'PLAYER_START_CHASE' ||
+        params.event === 'PLAYER_ATTACK_HIT' ||
+        params.event === 'PLAYER_KILL_ENEMY' ||
+        params.event === 'PLAYER_GET_HIT' ||
+        params.event === 'SIEGE_GATE_BREAK')
     ) {
       this.lastConversationMs = nowMs;
       this.triggerConversationChain(params.event, params.speakerName);
@@ -885,21 +914,43 @@ export class BattleDialogueDirector {
     force = false,
   ): Promise<boolean> {
     if (!this.director) return false;
-    const ctx = this.director.mixer.ctx;
-    if (!ctx || ctx.state !== 'running') return false;
+    const ctx = this.director.mixer.ensureContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
 
-    // Strict voice budget: at most 2 concurrent character voices; don't stomp higher priority lines
-    if (!force && this.activeVoiceNodes.length >= 2 && priority >= this.activePriority) {
+    // Strict single-speaker budget: never allow overlapping voices or talking over commentator
+    if (!force && (this.activeVoiceNodes.length >= 1 || this.inFlightTts || this.isCommentatorSpeaking?.())) {
       this.linesBlockedPriority++;
       return false;
     }
-    if (!force && this.inFlightTts && priority > 2) {
-      this.linesBlockedPriority++;
-      return false;
+
+    if (this.geminiLiteReady === null || this.geminiFlashReady === null) {
+      try {
+        const sRes = await fetch('/api/tts/status');
+        if (sRes.ok) {
+          const st = (await sRes.json()) as { geminiReady?: boolean; geminiFlashReady?: boolean };
+          this.geminiLiteReady = Boolean(st.geminiReady);
+          this.geminiFlashReady = Boolean(st.geminiFlashReady);
+        } else {
+          this.geminiLiteReady = false;
+          this.geminiFlashReady = false;
+        }
+      } catch {
+        this.geminiLiteReady = false;
+        this.geminiFlashReady = false;
+      }
     }
 
     const token = ++this.playbackToken;
-    const cacheKey = `${item.language}:${voice?.voiceId || item.gender}:${item.text}`;
+    const provider: 'gemini' | 'omnivoice' | 'edge' =
+      item.language === 'vi' && this.geminiLiteReady
+        ? 'gemini'
+        : item.language === 'vi' && this.geminiFlashReady
+          ? 'omnivoice'
+          : 'edge';
+    const cacheKey = `${provider}:${item.language}:${voice?.voiceId || item.gender}:${item.text}`;
     const startMs = performance.now();
 
     let buf = this.ttsBufferCache.get(cacheKey);
@@ -910,23 +961,46 @@ export class BattleDialogueDirector {
       this.inFlightTts = true;
       try {
         const useVoice =
-          item.language === 'en'
-            ? voice?.baseVoiceEn || (item.gender === 'female' ? 'en-US-AriaNeural' : 'en-US-GuyNeural')
-            : voice?.baseVoiceVi || (item.gender === 'female' ? 'vi-VN-HoaiMyNeural' : 'vi-VN-NamMinhNeural');
-        const rate = Math.max(0.85, Math.min(1.38, voice?.rate ?? 1.12));
+          provider === 'edge'
+            ? item.language === 'en'
+              ? voice?.baseVoiceEn || (item.gender === 'female' ? 'en-US-AriaNeural' : 'en-US-GuyNeural')
+              : voice?.baseVoiceVi || (item.gender === 'female' ? 'vi-VN-HoaiMyNeural' : 'vi-VN-NamMinhNeural')
+            : item.gender === 'female'
+              ? 'Kore'
+              : role === 'boss'
+                ? 'Fenrir'
+                : 'Puck';
+        const rate = role === 'boss' ? 0.98 : 1.09;
+        const pitchPct = role === 'boss' ? -4 : 0;
+        const stylePrompt =
+          role === 'boss'
+            ? 'Giọng Boss khổng lồ Việt Nam trầm vang, giận dữ đầy uy lực như người thật'
+            : item.gender === 'female'
+              ? 'Giọng nữ Việt Nam trẻ trung, máu lửa, phản ứng tự nhiên cực kỳ năng lượng và dứt khoát giữa trận chiến'
+              : 'YouTuber Việt Nam kiểu MrBeast cực kỳ năng lượng, hào hứng bùng nổ, nói nhanh dứt khoát';
 
         const res = await fetch('/api/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: item.text,
-            provider: 'edge',
+            provider,
             voice: useVoice,
             language: item.language === 'en' ? 'en-US' : 'vi-VN',
             rate,
+            pitch: pitchPct,
+            emotion: role === 'boss' ? 'boss rage' : item.emotion || 'mrbeast hype excited',
+            style: stylePrompt,
           }),
         });
         if (!res.ok) return false;
+        const usedProvider = res.headers.get('X-TTS-Provider') || '';
+        if (provider === 'gemini' && usedProvider.includes('fallback')) {
+          this.geminiLiteReady = false;
+        }
+        if (provider === 'omnivoice' && usedProvider.includes('fallback')) {
+          this.geminiFlashReady = false;
+        }
         const arr = await res.arrayBuffer();
         if (arr.byteLength < 64) return false;
         buf = await ctx.decodeAudioData(arr.slice(0));
@@ -944,7 +1018,7 @@ export class BattleDialogueDirector {
       }
     }
 
-    if (!buf || (force === false && token !== this.playbackToken && priority > 2)) {
+    if (!buf || (force === false && this.activeVoiceNodes.length >= 2 && token !== this.playbackToken && priority > 2)) {
       return false;
     }
 
@@ -966,34 +1040,57 @@ export class BattleDialogueDirector {
     const src = ctx.createBufferSource();
     src.buffer = buf;
 
-    // Apply subtle character timbre differentiation (detune + EQ + Boss sub-resonance)
-    const cents = Math.max(-420, Math.min(260, voice?.pitchShiftCents ?? (role === 'boss' ? -280 : 0)));
-    src.detune.value = role === 'boss' ? Math.min(-240, cents) : cents * 0.45;
+    // Studio broadcast vocal chain matching CommentatorSystem (zero detune, warm & natural)
+    src.detune.value = 0;
+
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.value = 85;
+    hpf.Q.value = 0.7;
 
     const lowEq = ctx.createBiquadFilter();
     lowEq.type = 'lowshelf';
-    lowEq.frequency.value = role === 'boss' ? 140 : 185;
-    lowEq.gain.value = role === 'boss' ? 6.5 : (voice?.formantLowDb ?? 1.0);
+    lowEq.frequency.value = 175;
+    lowEq.gain.value = role === 'boss' ? 2.4 : 1.6;
+
+    const deBox = ctx.createBiquadFilter();
+    deBox.type = 'peaking';
+    deBox.frequency.value = 420;
+    deBox.Q.value = 1.2;
+    deBox.gain.value = -1.4;
 
     const presenceEq = ctx.createBiquadFilter();
     presenceEq.type = 'peaking';
-    presenceEq.frequency.value = 3100;
-    presenceEq.Q.value = 1.1;
-    presenceEq.gain.value = voice?.formantPresenceDb ?? 2.8;
+    presenceEq.frequency.value = 3200;
+    presenceEq.Q.value = 1.0;
+    presenceEq.gain.value = 1.9;
+
+    const airEq = ctx.createBiquadFilter();
+    airEq.type = 'highshelf';
+    airEq.frequency.value = 9200;
+    airEq.gain.value = 1.1;
 
     const distAtten =
       role === 'boss' || role === 'player'
         ? 1.0
-        : Math.max(0.28, 1 - Math.min(1, distanceToCam / 115) * 0.72);
+        : Math.max(0.32, 1 - Math.min(1, distanceToCam / 115) * 0.68);
     const g = ctx.createGain();
-    g.gain.value = distAtten * (role === 'boss' ? 1.15 : 0.92);
+    g.gain.value = distAtten * (role === 'boss' ? 0.84 : 0.75);
 
-    const tail = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
-    if (tail) {
-      tail.pan.value = role === 'player' || role === 'boss' ? 0 : (Math.random() - 0.5) * 1.1;
-      src.connect(lowEq).connect(presenceEq).connect(g).connect(tail).connect(targetBus);
+    const outNode = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (outNode) {
+      outNode.pan.value = role === 'player' || role === 'boss' ? 0 : (Math.random() - 0.5) * 1.1;
+      src.connect(hpf).connect(lowEq).connect(deBox).connect(presenceEq).connect(airEq).connect(g).connect(outNode).connect(targetBus);
     } else {
-      src.connect(lowEq).connect(presenceEq).connect(g).connect(targetBus);
+      src.connect(hpf).connect(lowEq).connect(deBox).connect(presenceEq).connect(airEq).connect(g).connect(targetBus);
+    }
+
+    if (typeof ctx.createDelay === 'function') {
+      const ambDelay = ctx.createDelay(0.1);
+      ambDelay.delayTime.value = role === 'boss' ? 0.026 : 0.013;
+      const ambGain = ctx.createGain();
+      ambGain.gain.value = g.gain.value * (role === 'boss' ? 0.14 : 0.06);
+      airEq.connect(ambDelay).connect(ambGain).connect(outNode || targetBus);
     }
 
     // Duck crowd/music briefly for urgent Boss lines

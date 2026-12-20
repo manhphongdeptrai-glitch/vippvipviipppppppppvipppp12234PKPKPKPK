@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
@@ -18,6 +19,10 @@ const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY || '',
   apiVersion: 'v1beta',
   httpOptions: {
+    timeout: 12000,
+    retryOptions: {
+      attempts: 1,
+    },
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -32,6 +37,153 @@ const EDGE_VOICES: Record<string, { voice: string; label: string }> = {
 };
 
 const GEMINI_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+const GEMINI_FEMALE_VOICES = new Set(['Kore', 'Zephyr']);
+
+// Track per-model Gemini TTS cooldown timestamps so we never hammer a rate-limited model
+const geminiTtsCooldownUntil = new Map<string, number>();
+
+// Bounded in-memory LRU cache + persistent disk cache for synthesized TTS clips
+const TTS_CACHE_MAX = 256;
+const ttsDiskCacheDir = path.resolve(__dirname, '.tts_cache');
+try {
+  fs.mkdirSync(ttsDiskCacheDir, { recursive: true });
+} catch {
+  // Ignore if read-only fs
+}
+
+const ttsAudioCache = new Map<
+  string,
+  { buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string }
+>();
+const inFlightTtsRequests = new Map<
+  string,
+  Promise<{ buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string }>
+>();
+
+function diskCachePaths(key: string) {
+  const hash = crypto.createHash('sha256').update(key).digest('hex');
+  return {
+    meta: path.join(ttsDiskCacheDir, `${hash}.json`),
+    bin: path.join(ttsDiskCacheDir, `${hash}.bin`),
+  };
+}
+
+function getCachedTts(key: string) {
+  const entry = ttsAudioCache.get(key);
+  if (entry) {
+    ttsAudioCache.delete(key);
+    ttsAudioCache.set(key, entry);
+    return entry;
+  }
+  try {
+    const p = diskCachePaths(key);
+    if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) {
+      const meta = JSON.parse(fs.readFileSync(p.meta, 'utf8')) as {
+        mimeType: string;
+        providerLabel: string;
+        voiceLabel: string;
+      };
+      const buffer = fs.readFileSync(p.bin);
+      if (buffer.length > 256) {
+        const loaded = {
+          buffer,
+          mimeType: meta.mimeType || 'audio/wav',
+          providerLabel: meta.providerLabel || 'cached',
+          voiceLabel: meta.voiceLabel || 'default',
+        };
+        ttsAudioCache.set(key, loaded);
+        return loaded;
+      }
+    }
+  } catch {
+    // Ignore disk cache read errors
+  }
+  return null;
+}
+
+function setCachedTts(
+  key: string,
+  entry: { buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string },
+  persistToDisk = true,
+) {
+  if (ttsAudioCache.has(key)) ttsAudioCache.delete(key);
+  ttsAudioCache.set(key, entry);
+  if (ttsAudioCache.size > TTS_CACHE_MAX) {
+    const oldest = ttsAudioCache.keys().next().value;
+    if (oldest) ttsAudioCache.delete(oldest);
+  }
+  if (!persistToDisk) return;
+  try {
+    const p = diskCachePaths(key);
+    fs.writeFileSync(p.bin, entry.buffer);
+    fs.writeFileSync(
+      p.meta,
+      JSON.stringify({
+        mimeType: entry.mimeType,
+        providerLabel: entry.providerLabel,
+        voiceLabel: entry.voiceLabel,
+      }),
+    );
+  } catch {
+    // Ignore disk cache write errors
+  }
+}
+
+function extractCleanErrorMessage(err: unknown): string {
+  if (!err) return 'Unknown error';
+  if (err instanceof Error) return err.message || err.name;
+  const obj = err as { message?: string; body?: string; status?: number; code?: string | number };
+  if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+  if (typeof obj.status === 'number') return `HTTP ${obj.status}`;
+  if (obj.code !== undefined) return String(obj.code);
+  return 'Upstream service error';
+}
+
+class GeminiRateLimitError extends Error {
+  public readonly retryAfterMs: number;
+  constructor(message: string, retryAfterMs: number) {
+    super(message);
+    this.name = 'GeminiRateLimitError';
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function isGeminiTtsRateLimited(modelId = 'gemini-3.8-flash-lite-tts'): boolean {
+  const until = geminiTtsCooldownUntil.get(modelId) ?? 0;
+  return Date.now() < until;
+}
+
+function parseRetryDelayMs(message: string): number {
+  const hmsMatch = /retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i.exec(message);
+  if (hmsMatch && (hmsMatch[1] || hmsMatch[2] || hmsMatch[3])) {
+    const hours = Number(hmsMatch[1] || 0);
+    const mins = Number(hmsMatch[2] || 0);
+    const secs = Number(hmsMatch[3] || 0);
+    const totalMs = (hours * 3600 + mins * 60 + secs) * 1000;
+    if (Number.isFinite(totalMs) && totalMs > 0) {
+      return Math.min(24 * 3600 * 1000, Math.max(60 * 1000, Math.ceil(totalMs)));
+    }
+  }
+  return 15 * 60 * 1000;
+}
+
+function isRateLimitError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof GeminiRateLimitError) return true;
+  const anyErr = err as { status?: number; code?: string | number; name?: string; message?: string; body?: string };
+  if (anyErr.status === 429 || anyErr.code === 429 || anyErr.code === 'too_many_requests') return true;
+  if (anyErr.name === 'RateLimitError') return true;
+  const hay = `${anyErr.message || ''} ${anyErr.body || ''}`.toLowerCase();
+  return hay.includes('429') || hay.includes('rate limit') || hay.includes('too_many_requests') || hay.includes('resource_exhausted');
+}
+
+function mapGeminiVoiceToEdge(voice: string, language = 'vi-VN'): string {
+  const isFemale = GEMINI_FEMALE_VOICES.has(voice);
+  if (language.toLowerCase().startsWith('en')) {
+    return isFemale ? 'en-US-AriaNeural' : 'en-US-GuyNeural';
+  }
+  return isFemale ? 'vi-VN-HoaiMyNeural' : 'vi-VN-NamMinhNeural';
+}
 
 function escapeXmlForSsml(input: string): string {
   return input
@@ -84,22 +236,55 @@ function validateExternalServiceUrl(rawUrl: string): URL {
   return parsed;
 }
 
-async function attemptEdgeTtsOnce(text: string, resolved: string, rate: number): Promise<Buffer> {
-  const lang = resolved.startsWith('en-') ? 'en-US' : 'vi-VN';
+// Serialize Edge TTS WebSocket sessions + brief cooldown if Microsoft throttles cloud IP handshakes
+let edgeQueueTail: Promise<void> = Promise.resolve();
+let edgeLastCallEndAt = 0;
+let edgeCooldownUntil = 0;
+
+function enqueueEdgeTts<T>(task: () => Promise<T>): Promise<T> {
+  const next = edgeQueueTail.then(async () => {
+    const gapWait = Math.max(0, 380 - (Date.now() - edgeLastCallEndAt));
+    if (gapWait > 0) {
+      await new Promise((r) => setTimeout(r, gapWait));
+    }
+    try {
+      return await task();
+    } finally {
+      edgeLastCallEndAt = Date.now();
+    }
+  });
+  edgeQueueTail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function attemptEdgeTtsOnce(
+  text: string,
+  resolved: string,
+  rate: number,
+): Promise<Buffer> {
   const tts = new MsEdgeTTS({
-    connectionTimeoutMs: 10000,
-    synthesisTimeoutMs: 22000,
+    connectionTimeoutMs: 8000,
+    synthesisTimeoutMs: 14000,
   });
 
-  const safeRatePct = Math.round((Math.max(0.65, Math.min(1.5, rate)) - 1) * 100);
-  const rateAttr = `${safeRatePct >= 0 ? '+' : ''}${safeRatePct}%`;
-  const escaped = escapeXmlForSsml(text);
-  const body = safeRatePct === 0 ? escaped : `<prosody rate="${rateAttr}">${escaped}</prosody>`;
-  const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${lang}"><voice name="${resolved}">${body}</voice></speak>`;
+  // Clean punctuation & escape XML — use MsEdgeTTS's built-in SSML template (pitch="+0Hz", volume="100")
+  // because custom pitch strings like "+0%" or "volume=default" cause Edge WebSocket to close with no turn.end.
+  const phrasedText = text
+    .replace(/!{2,}/g, '!')
+    .replace(/\?{2,}/g, '?')
+    .replace(/\s*—\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const safeNumericRate = Number(Math.max(0.9, Math.min(1.16, rate)).toFixed(2));
 
   try {
     await tts.setMetadata(resolved, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.rawToStream(ssml);
+    const { audioStream } = tts.toStream(escapeXmlForSsml(phrasedText), {
+      rate: safeNumericRate,
+    });
 
     const audioBuffer = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -119,7 +304,7 @@ async function attemptEdgeTtsOnce(text: string, resolved: string, rate: number):
 
       const timeout = setTimeout(() => {
         doneReject(new Error('Edge Neural TTS timed out'));
-      }, 24000);
+      }, 15000);
 
       audioStream.on('data', (chunk: Buffer) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -142,88 +327,194 @@ async function attemptEdgeTtsOnce(text: string, resolved: string, rate: number):
   }
 }
 
-const TTS_CACHE_MAX = 160;
-const ttsAudioCache = new Map<string, { buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string }>();
-let geminiLiteCooldownUntil = 0;
-let geminiFlashCooldownUntil = 0;
+function splitTextForHttpTts(input: string, maxLen = 175): string[] {
+  const cleaned = input.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxLen) return [cleaned];
 
-function isRateLimitError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = (err as { status?: number; statusCode?: number } | null)?.status ?? (err as { statusCode?: number } | null)?.statusCode;
-  return status === 429 || /429|rate\s*limit|too_many_requests|quota/i.test(msg);
-}
-
-function mapGeminiVoiceToEdge(voice: string, language = 'vi-VN'): string {
-  const isEn = language.toLowerCase().startsWith('en');
-  const isFemale = voice === 'Kore' || voice === 'Zephyr';
-  if (isEn) return isFemale ? 'en-US-AriaNeural' : 'en-US-GuyNeural';
-  return isFemale ? 'vi-VN-HoaiMyNeural' : 'vi-VN-NamMinhNeural';
-}
-
-function getCachedTts(key: string) {
-  const hit = ttsAudioCache.get(key);
-  if (hit) {
-    ttsAudioCache.delete(key);
-    ttsAudioCache.set(key, hit);
+  const chunks: string[] = [];
+  let rest = cleaned;
+  while (rest.length > maxLen) {
+    let splitAt = -1;
+    for (let i = maxLen; i >= Math.floor(maxLen * 0.45); i--) {
+      if (/[.!?,;:\n]/.test(rest[i])) {
+        splitAt = i + 1;
+        break;
+      }
+    }
+    if (splitAt < 0) {
+      splitAt = rest.lastIndexOf(' ', maxLen);
+    }
+    if (splitAt <= 0) splitAt = maxLen;
+    chunks.push(rest.slice(0, splitAt).trim());
+    rest = rest.slice(splitAt).trim();
   }
-  return hit;
+  if (rest) chunks.push(rest);
+  return chunks.filter(Boolean);
 }
 
-function setCachedTts(
-  key: string,
-  val: { buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string },
-) {
-  ttsAudioCache.set(key, val);
-  if (ttsAudioCache.size > TTS_CACHE_MAX) {
-    const oldest = ttsAudioCache.keys().next().value;
-    if (oldest) ttsAudioCache.delete(oldest);
+async function synthesizeGoogleTranslateTts(
+  text: string,
+  lang = 'vi-VN',
+): Promise<{ buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string }> {
+  const tl = lang.toLowerCase().startsWith('en') ? 'en' : 'vi';
+  const parts = splitTextForHttpTts(text, 175);
+  if (parts.length === 0) {
+    throw new Error('Empty TTS text');
   }
+
+  const buffers: Buffer[] = [];
+  for (const part of parts) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${tl}&client=tw-ob&q=${encodeURIComponent(part)}`;
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          Referer: 'https://translate.google.com/',
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP TTS fallback status ${res.status}`);
+      }
+      const arr = await res.arrayBuffer();
+      if (arr.byteLength < 64) {
+        throw new Error('HTTP TTS fallback returned empty audio');
+      }
+      buffers.push(Buffer.from(arr));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    buffer: Buffer.concat(buffers),
+    mimeType: 'audio/mpeg',
+    providerLabel: 'vi-tts-fallback',
+    voiceLabel: tl === 'en' ? 'en-Standard' : 'vi-VN-Standard',
+  };
+}
+
+function stripVocalTagsForEdge(input: string): string {
+  return input
+    .replace(/<(breath|laugh|gasp|chuckle|sigh|shout)>/gi, '')
+    .replace(/\|[a-zA-Z\s]{1,12}\|/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function resolveProsodyForEdge(
+  rate: number,
+  pitchPct: number,
+  style: string,
+  emotion: string,
+): { rate: number; pitchPct: number; volumeHint: 'default' | 'loud' | 'x-loud' } {
+  const s = `${style} ${emotion}`.toLowerCase();
+  // Keep Edge Neural prosody subtle so voices sound natural & human, NEVER chipmunk/robotic
+  let outRate = rate;
+  let outPitch = pitchPct;
+
+  if (s.includes('mrbeast') || s.includes('hype') || s.includes('excited') || s.includes('năng lượng')) {
+    outRate = Math.min(1.12, Math.max(1.06, outRate));
+    outPitch = Math.max(-2, Math.min(2, outPitch));
+  } else if (s.includes('boss')) {
+    outRate = Math.min(1.04, Math.max(0.94, outRate));
+    outPitch = Math.max(-7, Math.min(-3, outPitch));
+  } else if (s.includes('rage') || s.includes('anger') || s.includes('hatred')) {
+    outRate = Math.min(1.11, Math.max(1.04, outRate));
+    outPitch = Math.max(-2, Math.min(2, outPitch));
+  } else if (s.includes('epic') || s.includes('sử thi')) {
+    outRate = Math.min(1.02, Math.max(0.94, outRate));
+    outPitch = Math.max(-5, Math.min(-1, outPitch));
+  } else {
+    outRate = Math.min(1.1, Math.max(0.96, outRate));
+    outPitch = Math.max(-4, Math.min(2, outPitch));
+  }
+
+  return {
+    rate: Math.max(0.92, Math.min(1.14, outRate)),
+    pitchPct: Math.max(-7, Math.min(3, Math.round(outPitch))),
+    volumeHint: 'default',
+  };
 }
 
 async function synthesizeEdgeTts(
   text: string,
   voice: string,
   rate: number,
-): Promise<{ buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string }> {
+  pitchPct = 0,
+  style = '',
+  emotion = '',
+): Promise<{ buffer: Buffer; mimeType: string; providerLabel: string; voiceLabel: string; persistCache?: boolean }> {
+  const cleanText = stripVocalTagsForEdge(text) || text;
   const resolved = EDGE_VOICES[voice] ? EDGE_VOICES[voice].voice : 'vi-VN-HoaiMyNeural';
+  const prosody = resolveProsodyForEdge(rate, pitchPct, style, emotion);
+  const lang = resolved.startsWith('en-') ? 'en-US' : 'vi-VN';
   let lastErr: unknown = null;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  if (Date.now() >= edgeCooldownUntil) {
     try {
-      const buffer = await attemptEdgeTtsOnce(text, resolved, rate);
+      const buffer = await enqueueEdgeTts(async () => {
+        try {
+          return await attemptEdgeTtsOnce(cleanText, resolved, prosody.rate);
+        } catch {
+          // Single spaced retry on transient Edge socket reset
+          await new Promise((r) => setTimeout(r, 900));
+          return await attemptEdgeTtsOnce(cleanText, resolved, prosody.rate);
+        }
+      });
       return {
         buffer,
         mimeType: 'audio/mpeg',
         providerLabel: 'edge-neural',
         voiceLabel: resolved,
+        persistCache: true,
       };
     } catch (err) {
       lastErr = err;
+      // Brief 12s Edge cooldown so rapid game commentary won't hammer a throttled WebSocket
+      edgeCooldownUntil = Date.now() + 12_000;
     }
   }
 
-  // If Microsoft Edge upstream WebSocket throttles/closes prematurely from cloud IPs and Gemini is NOT rate-limited, route cleanly to Gemini 3.8 Neural TTS
-  if (process.env.GEMINI_API_KEY && Date.now() >= geminiLiteCooldownUntil) {
-    const mappedGeminiVoice =
-      resolved === 'vi-VN-NamMinhNeural' || resolved === 'en-US-GuyNeural' ? 'Fenrir' : 'Kore';
+  // Fallback tier 1: Gemini 3.8 Lite TTS if API key is configured & not cooling down from 429
+  const fallbackModel = 'gemini-3.8-flash-lite-tts';
+  if (process.env.GEMINI_API_KEY && !isGeminiTtsRateLimited(fallbackModel)) {
     try {
+      const mappedGeminiVoice =
+        resolved === 'vi-VN-NamMinhNeural' || resolved === 'en-US-GuyNeural' ? 'Fenrir' : 'Kore';
       const wavBuffer = await synthesizeGeminiTts(
         text,
         mappedGeminiVoice,
         'Tự nhiên, truyền cảm, phát âm tiếng Việt chuẩn',
         false,
+        lang,
       );
       return {
         buffer: wavBuffer,
         mimeType: 'audio/wav',
         providerLabel: 'edge-neural (Gemini 3.8 backup)',
         voiceLabel: `${resolved}->${mappedGeminiVoice}`,
+        persistCache: true,
       };
-    } catch (gErr) {
-      if (!isRateLimitError(gErr)) {
-        lastErr = gErr;
+    } catch (geminiErr) {
+      if (!isRateLimitError(geminiErr)) {
+        lastErr = geminiErr;
       }
     }
+  }
+
+  // Fallback tier 2: Reliable HTTP chunked TTS so browser/export never stalls or fails on 502
+  try {
+    const httpRes = await synthesizeGoogleTranslateTts(cleanText, lang);
+    return {
+      ...httpRes,
+      persistCache: false,
+    };
+  } catch (httpErr) {
+    lastErr = lastErr || httpErr;
   }
 
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
@@ -242,10 +533,13 @@ async function synthesizeGeminiTts(
   const safeVoice = GEMINI_VOICES.has(voice) ? voice : 'Kore';
   const safeLang = language === 'en-US' ? 'en-US' : 'vi-VN';
   const modelId = useVoiceDesignModel ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
-  const cooldownUntil = useVoiceDesignModel ? geminiFlashCooldownUntil : geminiLiteCooldownUntil;
 
-  if (Date.now() < cooldownUntil) {
-    throw new Error('GEMINI_RATE_LIMITED');
+  if (isGeminiTtsRateLimited(modelId)) {
+    const remainingMs = Math.max(1000, (geminiTtsCooldownUntil.get(modelId) ?? Date.now()) - Date.now());
+    throw new GeminiRateLimitError(
+      `Gemini TTS model ${modelId} is cooling down after reaching its rate limit.`,
+      remainingMs,
+    );
   }
 
   try {
@@ -274,8 +568,13 @@ async function synthesizeGeminiTts(
           },
         ],
       },
-      store: false,
-    });
+        store: false,
+      },
+      {
+        timeout_ms: 12000,
+        retries: { strategy: 'none' },
+      },
+    );
 
     const audioData = interaction.output_audio?.data;
     if (!audioData) {
@@ -284,12 +583,13 @@ async function synthesizeGeminiTts(
     return Buffer.from(audioData, 'base64');
   } catch (err) {
     if (isRateLimitError(err)) {
-      // Back off for 30 minutes so we don't spam Google Free Tier 429s
-      const until = Date.now() + 30 * 60 * 1000;
-      if (useVoiceDesignModel) geminiFlashCooldownUntil = until;
-      else geminiLiteCooldownUntil = until;
-      console.warn(`[TTS] ${modelId} hit 429 quota limit; cooling down and falling back to Edge Neural TTS.`);
-      throw new Error('GEMINI_RATE_LIMITED');
+      const msg = err instanceof Error ? err.message : String(err);
+      const retryMs = parseRetryDelayMs(msg);
+      geminiTtsCooldownUntil.set(modelId, Date.now() + retryMs);
+      console.warn(
+        `[TTS] ${modelId} rate-limited (429). Cooling down for ~${Math.round(retryMs / 60000)}m and routing to Edge Neural fallback.`,
+      );
+      throw new GeminiRateLimitError(msg, retryMs);
     }
     throw err;
   }
@@ -300,6 +600,7 @@ async function synthesizeOmniVoiceTts(
   voice: string,
   rate: number,
   style: string,
+  language = 'vi-VN',
 ): Promise<{ buffer: Buffer; mimeType: string; actualBackend: string }> {
   const endpoint = process.env.OMNIVOICE_API_URL?.trim();
   if (endpoint) {
@@ -316,7 +617,7 @@ async function synthesizeOmniVoiceTts(
       const res = await fetch(validatedUrl.toString(), {
         method: 'POST',
         headers,
-        body: JSON.stringify({ text, voice, rate, style, format: 'wav' }),
+        body: JSON.stringify({ text, voice, rate, style, language, format: 'wav' }),
         signal: controller.signal,
       });
       if (!res.ok) {
@@ -334,14 +635,16 @@ async function synthesizeOmniVoiceTts(
     }
   }
 
-  // If no custom OmniVoice endpoint is configured, route Voice Design to Gemini 3.8 Flash TTS
-  const designVoice = GEMINI_VOICES.has(voice) ? voice : 'Fenrir';
-  const designStyle = style || 'Giọng thuyết minh điện ảnh trầm ấm, nội lực và truyền cảm';
-  const wavBuf = await synthesizeGeminiTts(text, designVoice, designStyle, true);
+  // Flagship Gemini 3.8 Flash TTS (Voice Design, human prosody, breath/laugh/gasp bursts)
+  const designVoice = GEMINI_VOICES.has(voice) ? voice : 'Puck';
+  const designStyle =
+    style ||
+    'Giọng nam YouTuber Việt Nam trẻ trung phong cách MrBeast bản tiếng Việt: cực kỳ tự nhiên như người thật, giàu cảm xúc, nhấn nhá sống động, có nhịp thở tự nhiên, không đọc đều như robot.';
+  const wavBuf = await synthesizeGeminiTts(text, designVoice, designStyle, true, language);
   return {
     buffer: wavBuf,
     mimeType: 'audio/wav',
-    actualBackend: 'omnivoice-gemini-voice-design',
+    actualBackend: 'gemini-3.8-flash-tts',
   };
 }
 
@@ -588,14 +891,16 @@ async function startServer() {
   });
 
   app.get('/api/tts/status', (_req, res) => {
-    const now = Date.now();
-    const rateLimited = now < geminiLiteCooldownUntil && now < geminiFlashCooldownUntil;
+    const liteLimited = isGeminiTtsRateLimited('gemini-3.8-flash-lite-tts');
+    const flashLimited = isGeminiTtsRateLimited('gemini-3.8-flash-tts');
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
     res.json({
       edgeReady: true,
-      geminiReady: Boolean(process.env.GEMINI_API_KEY) && !rateLimited,
-      geminiRateLimited: rateLimited,
-      geminiCooldownSec: Math.max(0, Math.ceil((Math.min(geminiLiteCooldownUntil, geminiFlashCooldownUntil) - now) / 1000)),
-      omniVoiceReady: Boolean(process.env.OMNIVOICE_API_URL || (process.env.GEMINI_API_KEY && !rateLimited)),
+      geminiReady: hasGeminiKey && !liteLimited,
+      geminiFlashReady: hasGeminiKey && !flashLimited,
+      geminiRateLimited: liteLimited,
+      geminiFlashRateLimited: flashLimited,
+      omniVoiceReady: Boolean(process.env.OMNIVOICE_API_URL || (hasGeminiKey && !flashLimited)),
       omniVoiceCustomEndpoint: Boolean(process.env.OMNIVOICE_API_URL),
     });
   });
@@ -625,9 +930,12 @@ async function startServer() {
       const safeRate = Math.max(0.65, Math.min(1.5, rawRate));
 
       const rawStyle = typeof body.style === 'string' ? body.style.trim().slice(0, 160) : '';
+      const rawEmotion = typeof body.emotion === 'string' ? body.emotion.trim().slice(0, 40) : '';
+      const rawPitch = typeof body.pitch === 'number' && Number.isFinite(body.pitch) ? body.pitch : 0;
+      const safePitch = Math.max(-18, Math.min(18, Math.round(rawPitch)));
       const rawLang = typeof body.language === 'string' && body.language.toLowerCase().startsWith('en') ? 'en-US' : 'vi-VN';
 
-      const cacheKey = `${provider}:${safeVoice}:${safeRate.toFixed(2)}:${rawLang}:${rawText}`;
+      const cacheKey = `${provider}:${safeVoice}:${rawLang}:${safeRate.toFixed(2)}:${safePitch}:${rawEmotion}:${rawText}`;
       const cached = getCachedTts(cacheKey);
       if (cached) {
         res.setHeader('Content-Type', cached.mimeType);
@@ -637,96 +945,97 @@ async function startServer() {
         return;
       }
 
-      if (provider === 'edge') {
-        const edgeRes = await synthesizeEdgeTts(rawText, safeVoice, safeRate);
-        setCachedTts(cacheKey, edgeRes);
-        res.setHeader('Content-Type', edgeRes.mimeType);
-        res.setHeader('X-TTS-Provider', edgeRes.providerLabel);
-        res.setHeader('X-TTS-Voice', edgeRes.voiceLabel);
-        res.send(edgeRes.buffer);
-        return;
-      }
-
-      if (provider === 'gemini') {
-        try {
-          const wavBuffer = await synthesizeGeminiTts(rawText, safeVoice, rawStyle, false, rawLang);
-          const item = {
-            buffer: wavBuffer,
-            mimeType: 'audio/wav',
-            providerLabel: 'gemini-3.8-flash-lite-tts',
-            voiceLabel: GEMINI_VOICES.has(safeVoice) ? safeVoice : 'Kore',
+      const synthesizeAndRespond = async (): Promise<{
+        buffer: Buffer;
+        mimeType: string;
+        providerLabel: string;
+        voiceLabel: string;
+      }> => {
+        if (provider === 'edge') {
+          const edgeRes = await synthesizeEdgeTts(rawText, safeVoice, safeRate, safePitch, rawStyle, rawEmotion);
+          const entry = {
+            buffer: edgeRes.buffer,
+            mimeType: edgeRes.mimeType,
+            providerLabel: edgeRes.providerLabel,
+            voiceLabel: edgeRes.voiceLabel,
           };
-          setCachedTts(cacheKey, item);
-          res.setHeader('Content-Type', item.mimeType);
-          res.setHeader('X-TTS-Provider', item.providerLabel);
-          res.setHeader('X-TTS-Voice', item.voiceLabel);
-          res.send(item.buffer);
-          return;
-        } catch (gErr) {
-          const gMsg = gErr instanceof Error ? gErr.message : String(gErr);
-          if (gMsg === 'GEMINI_RATE_LIMITED' || isRateLimitError(gErr)) {
-            // Try Flash Voice Design model if it still has quota, else seamlessly serve Edge Neural TTS (200 OK)
-            if (Date.now() >= geminiFlashCooldownUntil) {
-              try {
-                const flashWav = await synthesizeGeminiTts(rawText, safeVoice, rawStyle, true, rawLang);
-                const item = {
-                  buffer: flashWav,
-                  mimeType: 'audio/wav',
-                  providerLabel: 'gemini-3.8-flash-tts',
-                  voiceLabel: GEMINI_VOICES.has(safeVoice) ? safeVoice : 'Kore',
-                };
-                setCachedTts(cacheKey, item);
-                res.setHeader('Content-Type', item.mimeType);
-                res.setHeader('X-TTS-Provider', item.providerLabel);
-                res.setHeader('X-TTS-Voice', item.voiceLabel);
-                res.send(item.buffer);
-                return;
-              } catch {
-                // Fall through cleanly to Edge Neural TTS
-              }
-            }
-            const fallbackEdgeVoice = mapGeminiVoiceToEdge(safeVoice, rawLang);
-            const edgeRes = await synthesizeEdgeTts(rawText, fallbackEdgeVoice, safeRate);
-            res.setHeader('Content-Type', edgeRes.mimeType);
-            res.setHeader('X-TTS-Provider', `${edgeRes.providerLabel} (Gemini 429 fallback)`);
-            res.setHeader('X-TTS-Voice', edgeRes.voiceLabel);
-            res.setHeader('X-TTS-RateLimited', '1');
-            res.send(edgeRes.buffer);
-            return;
-          }
-          throw gErr;
+          setCachedTts(cacheKey, entry, edgeRes.persistCache !== false);
+          return entry;
         }
+
+        if (provider === 'gemini') {
+          try {
+            const wavBuffer = await synthesizeGeminiTts(rawText, safeVoice, rawStyle, false, rawLang);
+            const entry = {
+              buffer: wavBuffer,
+              mimeType: 'audio/wav',
+              providerLabel: 'gemini-3.8-flash-lite-tts',
+              voiceLabel: GEMINI_VOICES.has(safeVoice) ? safeVoice : 'Kore',
+            };
+            setCachedTts(cacheKey, entry, true);
+            return entry;
+          } catch (geminiErr) {
+            const isLimit = isRateLimitError(geminiErr);
+            const fallbackVoice = mapGeminiVoiceToEdge(safeVoice, rawLang);
+            const edgeRes = await synthesizeEdgeTts(rawText, fallbackVoice, safeRate, safePitch, rawStyle, rawEmotion);
+            const entry = {
+              buffer: edgeRes.buffer,
+              mimeType: edgeRes.mimeType,
+              providerLabel: isLimit
+                ? `${edgeRes.providerLabel} (gemini-quota-fallback)`
+                : `${edgeRes.providerLabel} (gemini-error-fallback)`,
+              voiceLabel: edgeRes.voiceLabel,
+            };
+            setCachedTts(cacheKey, entry, false);
+            return entry;
+          }
+        }
+
+        try {
+          const omniResult = await synthesizeOmniVoiceTts(rawText, safeVoice, safeRate, rawStyle, rawLang);
+          const entry = {
+            buffer: omniResult.buffer,
+            mimeType: omniResult.mimeType,
+            providerLabel: omniResult.actualBackend,
+            voiceLabel: safeVoice,
+          };
+          setCachedTts(cacheKey, entry, true);
+          return entry;
+        } catch (omniErr) {
+          const isLimit = isRateLimitError(omniErr);
+          const fallbackVoice = mapGeminiVoiceToEdge(safeVoice, rawLang);
+          const edgeRes = await synthesizeEdgeTts(rawText, fallbackVoice, safeRate, safePitch, rawStyle, rawEmotion);
+          const entry = {
+            buffer: edgeRes.buffer,
+            mimeType: edgeRes.mimeType,
+            providerLabel: isLimit
+              ? `${edgeRes.providerLabel} (gemini-flash-quota-fallback)`
+              : `${edgeRes.providerLabel} (gemini-flash-error-fallback)`,
+            voiceLabel: edgeRes.voiceLabel,
+          };
+          setCachedTts(cacheKey, entry, false);
+          return entry;
+        }
+      };
+
+      const existingFlight = inFlightTtsRequests.get(cacheKey);
+      const flight =
+        existingFlight ||
+        synthesizeAndRespond().finally(() => {
+          inFlightTtsRequests.delete(cacheKey);
+        });
+      if (!existingFlight) {
+        inFlightTtsRequests.set(cacheKey, flight);
       }
 
-      try {
-        const omniResult = await synthesizeOmniVoiceTts(rawText, safeVoice, safeRate, rawStyle);
-        const item = {
-          buffer: omniResult.buffer,
-          mimeType: omniResult.mimeType,
-          providerLabel: omniResult.actualBackend,
-          voiceLabel: safeVoice,
-        };
-        setCachedTts(cacheKey, item);
-        res.setHeader('Content-Type', item.mimeType);
-        res.setHeader('X-TTS-Provider', item.providerLabel);
-        res.setHeader('X-TTS-Voice', item.voiceLabel);
-        res.send(item.buffer);
-      } catch (oErr) {
-        const oMsg = oErr instanceof Error ? oErr.message : String(oErr);
-        if (oMsg === 'GEMINI_RATE_LIMITED' || isRateLimitError(oErr)) {
-          const fallbackEdgeVoice = mapGeminiVoiceToEdge(safeVoice, rawLang);
-          const edgeRes = await synthesizeEdgeTts(rawText, fallbackEdgeVoice, safeRate);
-          res.setHeader('Content-Type', edgeRes.mimeType);
-          res.setHeader('X-TTS-Provider', `${edgeRes.providerLabel} (OmniVoice 429 fallback)`);
-          res.setHeader('X-TTS-Voice', edgeRes.voiceLabel);
-          res.setHeader('X-TTS-RateLimited', '1');
-          res.send(edgeRes.buffer);
-          return;
-        }
-        throw oErr;
-      }
+      const result = await flight;
+      res.setHeader('Content-Type', result.mimeType);
+      res.setHeader('X-TTS-Provider', result.providerLabel);
+      res.setHeader('X-TTS-Voice', result.voiceLabel);
+      res.send(result.buffer);
+      return;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = extractCleanErrorMessage(err);
       if (msg === 'MISSING_GEMINI_API_KEY') {
         res.status(503).json({
           error:
@@ -734,7 +1043,15 @@ async function startServer() {
         });
         return;
       }
-      console.error('[TTS API Error]:', err);
+      if (err instanceof GeminiRateLimitError || isRateLimitError(err)) {
+        const retrySec = err instanceof GeminiRateLimitError ? Math.ceil(err.retryAfterMs / 1000) : 900;
+        res.setHeader('Retry-After', String(retrySec));
+        res.status(429).json({
+          error: 'Đã đạt giới hạn lượt gọi Gemini TTS trong ngày; vui lòng thử lại sau hoặc dùng Microsoft Edge Neural TTS.',
+        });
+        return;
+      }
+      console.warn('[TTS API Error]:', msg);
       res.status(502).json({
         error: `Lỗi dịch vụ chuyển văn bản thành giọng nói: ${msg}`,
       });

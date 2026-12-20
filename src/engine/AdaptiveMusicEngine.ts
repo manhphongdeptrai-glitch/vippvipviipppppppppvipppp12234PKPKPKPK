@@ -305,30 +305,26 @@ export class AdaptiveMusicEngine {
         (cfg.patternAccent === 'march' && step % 4 === 0);
 
       if (hitKick) {
-        const kickVol = Math.min(0.95, percLevel * (isDownbeat ? 1.15 : 0.85));
+        const kickVol = Math.min(0.68, percLevel * (isDownbeat ? 0.85 : 0.62));
         const playedSample = this.mixer.assetBank.playCategorySample(
           ctx,
           kickBus,
           'KICK',
           kickCatByMood[this.mood],
           {
-            gain: kickVol * 0.55,
+            gain: kickVol * 0.42,
             pitchMin: isDownbeat ? 0.96 : 1.0,
             pitchMax: isDownbeat ? 1.03 : 1.08,
             groupKey: 'music_kick',
-            maxGroupPolyphony: 4,
+            maxGroupPolyphony: 3,
           },
         );
         if (playedSample) {
-          this.mixer.triggerKickSidechain(isDownbeat ? 0.44 : 0.28, isDownbeat ? 0.16 : 0.11);
+          this.mixer.triggerKickSidechain(isDownbeat ? 0.36 : 0.22, isDownbeat ? 0.16 : 0.11);
         } else {
           // Instant zero-latency procedural fallback while OGG buffers finish warming
-          this.playDrumHit(ctx, kickBus, now, isDownbeat ? 96 : 122, isDownbeat ? 0.24 : 0.16, percLevel * 0.22);
+          this.playDrumHit(ctx, kickBus, now, isDownbeat ? 96 : 122, isDownbeat ? 0.24 : 0.16, percLevel * 0.16);
         }
-      }
-
-      if (q !== 'low' && ((cfg.patternAccent === 'boss' && isOffbeat) || (cfg.patternAccent === 'battle' && step % 4 === 2))) {
-        this.playPercTick(ctx, musicBus, now, percLevel * 0.08);
       }
     }
 
@@ -345,7 +341,7 @@ export class AdaptiveMusicEngine {
         'BASS',
         bassCatByMood[this.mood],
         {
-          gain: Math.min(0.62, percLevel * 0.65),
+          gain: Math.min(0.42, percLevel * 0.44),
           pitchMin: 0.96,
           pitchMax: 1.04,
           groupKey: 'music_bass',

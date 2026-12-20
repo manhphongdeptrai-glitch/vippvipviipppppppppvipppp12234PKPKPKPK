@@ -47,6 +47,16 @@ export interface SamplePlayOptions {
   onEnded?: () => void;
 }
 
+export interface RecordedBankSample {
+  timeSec: number;
+  assetId: string;
+  gain: number;
+  rate: number;
+  filterCutoffHz?: number;
+  filterType?: BiquadFilterType;
+  groupKey?: string;
+}
+
 /**
  * Lazy-loading OGG/WAV Sample Bank & Variation Engine for the 500+ asset library.
  * Provides:
@@ -70,6 +80,31 @@ export class AudioAssetBank {
   private recentHistory = new Map<string, string[]>();
   private groupVoices = new Map<string, number>();
 
+  // Offline export sample recorder (exact real samples played during offline frame stepping)
+  private offlineClockFn: (() => number) | null = null;
+  private offlineRecordedSamples: RecordedBankSample[] = [];
+  private offlineLastSampleByAsset = new Map<string, number>();
+  private exportPreloadDone = false;
+
+  public beginOfflineCapture(getTimeSec: () => number) {
+    this.offlineClockFn = getTimeSec;
+    this.offlineRecordedSamples = [];
+    this.offlineLastSampleByAsset.clear();
+  }
+
+  public drainOfflineSamples(): RecordedBankSample[] {
+    const out = this.offlineRecordedSamples.slice();
+    this.offlineRecordedSamples.length = 0;
+    this.offlineLastSampleByAsset.clear();
+    return out;
+  }
+
+  public endOfflineCapture(): RecordedBankSample[] {
+    const out = this.drainOfflineSamples();
+    this.offlineClockFn = null;
+    return out;
+  }
+
   public async ensureIndex(): Promise<AudioBankIndex | null> {
     if (this.index) return this.index;
     if (this.indexPromise) return this.indexPromise;
@@ -83,8 +118,16 @@ export class AudioAssetBank {
         this.byId.clear();
         this.byCategory.clear();
         this.bySubCategory.clear();
+        // Filter out crude clicky/clanky samples ("cạch cạch") from automatic combat/weapon pools
+        const CLANK_BLOCK_RE = /metalclick|metallatch|belthandle|impactwood|impactmining|chop|cloth/i;
         for (const asset of data.assets) {
           this.byId.set(asset.id, asset);
+          if (
+            (asset.category === 'WEAPONS' || asset.category === 'IMPACTS') &&
+            CLANK_BLOCK_RE.test(`${asset.id} ${asset.oggUrl}`)
+          ) {
+            continue;
+          }
           const catList = this.byCategory.get(asset.category) || [];
           catList.push(asset);
           this.byCategory.set(asset.category, catList);
@@ -209,6 +252,77 @@ export class AudioAssetBank {
   }
 
   /**
+   * Preload and decode a broad cross-category SFX/music sample bank into RAM before
+   * starting OfflineAudioContext rendering so downloaded videos contain real game samples.
+   */
+  public async preloadAllForExport(
+    ctx: AudioContext,
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<number> {
+    if (this.exportPreloadDone && this.bufferCache.size >= 40) {
+      return this.bufferCache.size;
+    }
+    const idx = await this.ensureIndex();
+    if (!idx) return this.bufferCache.size;
+
+    const categoryLimits: Record<string, number> = {
+      WEAPONS: 8,
+      COMBAT: 8,
+      IMPACTS: 8,
+      EXPLOSIONS: 6,
+      BOSSES: 6,
+      MONSTERS: 5,
+      FOOTSTEPS: 5,
+      KICK: 6,
+      BASS: 5,
+      WEATHER: 4,
+      CINEMATIC: 3,
+    };
+
+    const idsToLoad: string[] = [];
+    const seen = new Set<string>();
+    const addId = (id: string) => {
+      if (!seen.has(id) && this.byId.has(id) && !this.bufferCache.has(id) && !this.failedIds.has(id)) {
+        seen.add(id);
+        idsToLoad.push(id);
+      }
+    };
+
+    for (const [cat, maxCount] of Object.entries(categoryLimits)) {
+      const list = this.byCategory.get(cat) || [];
+      for (let i = 0; i < Math.min(maxCount, list.length); i++) {
+        addId(list[i].id);
+      }
+    }
+
+    const total = idsToLoad.length;
+    if (total === 0) {
+      this.exportPreloadDone = true;
+      return this.bufferCache.size;
+    }
+
+    const deadlineMs = performance.now() + 6500;
+    const loadWithTimeout = (id: string) =>
+      Promise.race([
+        this.loadBuffer(ctx, id).catch(() => null),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2500)),
+      ]);
+
+    let done = 0;
+    const batchSize = 16;
+    for (let i = 0; i < total; i += batchSize) {
+      if (performance.now() >= deadlineMs) break;
+      const batch = idsToLoad.slice(i, i + batchSize);
+      await Promise.all(batch.map((id) => loadWithTimeout(id)));
+      done += batch.length;
+      onProgress?.(Math.min(done, total), total);
+    }
+
+    this.exportPreloadDone = true;
+    return this.bufferCache.size;
+  }
+
+  /**
    * Play a cached buffer synchronously if ready; returns true if played, false if caller should fall back to synth
    * while the sample lazily loads in the background.
    */
@@ -237,10 +351,30 @@ export class AudioAssetBank {
     const pitchMin = opts?.pitchMin ?? 1.0;
     const pitchMax = opts?.pitchMax ?? 1.0;
     const jitterRate = pitchMin === pitchMax ? pitchMin : pitchMin + Math.random() * (pitchMax - pitchMin);
-    src.playbackRate.setValueAtTime((opts?.rate ?? 1.0) * jitterRate, ctx.currentTime);
+    const effectiveRate = (opts?.rate ?? 1.0) * jitterRate;
+    const effectiveGain = Math.max(0.001, Math.min(0.82, opts?.gain ?? 0.52));
+
+    // Mirror exact real sample trigger into OfflineAudioContext recorder during offline video export
+    if (this.offlineClockFn && this.offlineRecordedSamples.length < 60000) {
+      const tSec = Math.max(0, this.offlineClockFn());
+      const prevSampleT = this.offlineLastSampleByAsset.get(id) ?? -1;
+      if (tSec - prevSampleT >= 0.04) {
+        this.offlineLastSampleByAsset.set(id, tSec);
+        this.offlineRecordedSamples.push({
+          timeSec: tSec,
+          assetId: id,
+          gain: effectiveGain,
+          rate: effectiveRate,
+          ...(opts?.filterCutoffHz ? { filterCutoffHz: opts.filterCutoffHz, filterType: opts.filterType ?? 'lowpass' } : {}),
+          groupKey: opts?.groupKey,
+        });
+      }
+    }
+
+    src.playbackRate.setValueAtTime(effectiveRate, ctx.currentTime);
 
     const g = ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.001, Math.min(1.8, opts?.gain ?? 0.65)), ctx.currentTime);
+    g.gain.setValueAtTime(effectiveGain, ctx.currentTime);
 
     if (opts?.filterCutoffHz && typeof ctx.createBiquadFilter === 'function') {
       const f = ctx.createBiquadFilter();

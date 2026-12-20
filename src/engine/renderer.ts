@@ -760,11 +760,11 @@ export function createRenderPipeline(
     targetH: number,
     cam: THREE.PerspectiveCamera,
   ): { glW: number; glH: number } => {
-    const maxDim = getMaxRenderDimension();
+    const maxDim = getMaxRenderDimension() & ~1;
     const aspect = targetW / Math.max(1, targetH);
-    const glW = Math.max(2, Math.min(Math.round(targetW), maxDim));
-    const glH = Math.max(2, Math.round(glW / aspect));
-    cam.aspect = aspect;
+    const glW = Math.max(2, Math.min(Math.round(targetW) & ~1, maxDim));
+    const glH = Math.max(2, Math.min(Math.round(glW / aspect) & ~1, maxDim));
+    cam.aspect = glW / Math.max(1, glH);
     cam.updateProjectionMatrix();
     renderer.setPixelRatio(1);
     renderer.setSize(glW, glH, false);

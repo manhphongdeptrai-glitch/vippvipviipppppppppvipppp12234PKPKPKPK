@@ -37,14 +37,14 @@ export const DEFAULT_TTS_SCRIPT = [
 ].join('\n');
 
 export const DEFAULT_OFFLINE_TTS_CONFIG: OfflineTtsConfig = {
-  enabled: false,
+  enabled: true,
   provider: 'edge',
   voice: 'vi-VN-NamMinhNeural',
   rate: 1.14,
   stylePrompt: 'Giọng YouTuber Việt Nam kiểu MrBeast cực kỳ năng lượng, hào hứng bùng nổ, nhấn mạnh cảm xúc kinh ngạc như người thật!',
   scriptText: DEFAULT_TTS_SCRIPT,
-  duckingStrength: 0.78,
-  voiceGain: 1.32,
+  duckingStrength: 0.72,
+  voiceGain: 0.9,
   autoFitDuration: true,
 };
 
@@ -87,7 +87,7 @@ export function parseTtsScriptLines(scriptText: string): ParsedScriptLine[] {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
-    .slice(0, 16);
+    .slice(0, 32);
 
   return rawLines
     .map((line) => {
@@ -123,8 +123,12 @@ export async function fetchTtsBackendStatus(): Promise<TtsBackendStatus> {
 export async function synthesizeTtsSegmentsOffline(
   config: OfflineTtsConfig,
   onProgress?: (completed: number, total: number, currentLine: string) => void,
+  options?: { maxLines?: number; perLineTimeoutMs?: number; tolerateErrors?: boolean },
 ): Promise<TtsSynthesisResult> {
-  const lines = parseTtsScriptLines(config.scriptText);
+  const maxLines = Math.max(1, options?.maxLines ?? 16);
+  const perLineTimeoutMs = Math.max(3000, options?.perLineTimeoutMs ?? 12000);
+  const tolerateErrors = Boolean(options?.tolerateErrors);
+  const lines = parseTtsScriptLines(config.scriptText).slice(0, maxLines);
   if (lines.length === 0) {
     return {
       segments: [],
@@ -136,60 +140,96 @@ export async function synthesizeTtsSegmentsOffline(
 
   // OfflineAudioContext decodes MP3/WAV byte arrays purely in RAM without touching speakers
   const decodeCtx = new OfflineAudioContext(2, 48000, 48000);
-  const segments: DecodedTtsSegment[] = [];
+  const ordered: Array<DecodedTtsSegment | null> = new Array(lines.length).fill(null);
+  let completed = 0;
   let totalSpeechSec = 0;
   let totalBytes = 0;
   let providerSummary: string = config.provider;
+  let firstError: Error | null = null;
 
-  for (let i = 0; i < lines.length; i++) {
-    const item = lines[i];
-    onProgress?.(i, lines.length, item.text);
+  const fetchOne = async (idx: number) => {
+    const item = lines[idx];
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? window.setTimeout(() => ctrl.abort(), perLineTimeoutMs) : null;
+    try {
+      const response = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl?.signal,
+        body: JSON.stringify({
+          text: item.text,
+          provider: config.provider,
+          voice: config.voice,
+          rate: config.rate,
+          style: config.stylePrompt,
+        }),
+      });
 
-    const response = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: item.text,
-        provider: config.provider,
-        voice: config.voice,
-        rate: config.rate,
-        style: config.stylePrompt,
-      }),
-    });
-
-    if (!response.ok) {
-      let errMsg = `HTTP ${response.status}`;
-      try {
-        const j = (await response.json()) as { error?: string };
-        if (j?.error) errMsg = j.error;
-      } catch {
-        // Ignore parse error
+      if (!response.ok) {
+        let errMsg = `HTTP ${response.status}`;
+        try {
+          const j = (await response.json()) as { error?: string };
+          if (j?.error) errMsg = j.error;
+        } catch {
+          // Ignore parse error
+        }
+        throw new Error(errMsg);
       }
-      throw new Error(errMsg);
+
+      const arrayBuf = await response.arrayBuffer();
+      if (arrayBuf.byteLength === 0) {
+        throw new Error('Dịch vụ TTS trả về dữ liệu âm thanh rỗng.');
+      }
+
+      const audioBuffer = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+      const providerUsed = response.headers.get('X-TTS-Provider') || config.provider;
+      const voiceUsed = response.headers.get('X-TTS-Voice') || config.voice;
+
+      providerSummary = providerUsed;
+      totalBytes += arrayBuf.byteLength;
+      totalSpeechSec += audioBuffer.duration;
+
+      ordered[idx] = {
+        text: item.text,
+        requestedStartSec: item.requestedStartSec,
+        audioBuffer,
+        byteLength: arrayBuf.byteLength,
+        providerUsed,
+        voiceUsed,
+      };
+    } catch (err) {
+      if (!firstError) {
+        firstError = err instanceof Error ? err : new Error(String(err));
+      }
+      if (!tolerateErrors) {
+        throw firstError;
+      }
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+      completed += 1;
+      onProgress?.(completed, lines.length, item.text);
     }
+  };
 
-    const arrayBuf = await response.arrayBuffer();
-    if (arrayBuf.byteLength === 0) {
-      throw new Error('Dịch vụ TTS trả về dữ liệu âm thanh rỗng.');
-    }
+  onProgress?.(0, lines.length, lines[0].text);
+  const concurrency = Math.min(3, lines.length);
+  let nextIdx = 0;
+  const workers: Array<Promise<void>> = [];
+  for (let w = 0; w < concurrency; w++) {
+    workers.push(
+      (async () => {
+        while (nextIdx < lines.length) {
+          const cur = nextIdx++;
+          await fetchOne(cur);
+        }
+      })(),
+    );
+  }
+  await Promise.all(workers);
 
-    // Clone ArrayBuffer before decodeAudioData because decode detaches ownership in browsers
-    const audioBuffer = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
-    const providerUsed = response.headers.get('X-TTS-Provider') || config.provider;
-    const voiceUsed = response.headers.get('X-TTS-Voice') || config.voice;
-
-    providerSummary = providerUsed;
-    totalBytes += arrayBuf.byteLength;
-    totalSpeechSec += audioBuffer.duration;
-
-    segments.push({
-      text: item.text,
-      requestedStartSec: item.requestedStartSec,
-      audioBuffer,
-      byteLength: arrayBuf.byteLength,
-      providerUsed,
-      voiceUsed,
-    });
+  const segments = ordered.filter((s): s is DecodedTtsSegment => s !== null);
+  if (segments.length === 0 && firstError && !tolerateErrors) {
+    throw firstError;
   }
 
   onProgress?.(lines.length, lines.length, 'Hoàn tất giải mã giọng đọc');
@@ -216,13 +256,15 @@ export function scheduleTtsWithAutoDucking(
   voiceBus: GainNode,
   segments: DecodedTtsSegment[],
   config: OfflineTtsConfig,
+  windowStartSec = 0,
+  windowDurSec = durationSec,
 ): { placedCount: number } {
-  if (segments.length === 0 || durationSec <= 0.1) return { placedCount: 0 };
+  if (segments.length === 0 || durationSec <= 0.1 || windowDurSec <= 0.02) return { placedCount: 0 };
 
   const placed: PlacedSegment[] = [];
   let cursor = 0.25;
 
-  // Initial sequential/timestamp placement
+  // Initial sequential/timestamp placement across full clip timeline
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     const desiredStart = seg.requestedStartSec !== null ? Math.max(0.05, seg.requestedStartSec) : cursor;
@@ -254,24 +296,37 @@ export function scheduleTtsWithAutoDucking(
 
   if (placed.length === 0) return { placedCount: 0 };
 
-  // Schedule each decoded AudioBuffer onto voiceBus inside OfflineAudioContext
+  const winEndSec = windowStartSec + windowDurSec;
+  let localPlacedCount = 0;
+
+  // Schedule each decoded AudioBuffer slice overlapping [windowStartSec, winEndSec]
   for (let i = 0; i < placed.length; i++) {
     const p = placed[i];
+    const overlapStart = Math.max(p.startSec, windowStartSec);
+    const overlapEnd = Math.min(p.endSec, winEndSec);
+    if (overlapEnd - overlapStart <= 0.015) continue;
+
+    localPlacedCount++;
+    const localStart = overlapStart - windowStartSec;
+    const localEnd = overlapEnd - windowStartSec;
+    const audioOffset = Math.max(0, (overlapStart - p.startSec) * p.playbackRate);
+    const maxPlaySrcDur = Math.max(0.01, p.seg.audioBuffer.duration - audioOffset);
+    const audioPlayDur = Math.min(maxPlaySrcDur, Math.max(0.015, (overlapEnd - overlapStart) * p.playbackRate));
+
     const src = offlineCtx.createBufferSource();
     src.buffer = p.seg.audioBuffer;
-    src.playbackRate.setValueAtTime(p.playbackRate, p.startSec);
+    src.playbackRate.setValueAtTime(p.playbackRate, localStart);
 
     const lineGain = offlineCtx.createGain();
-    lineGain.gain.setValueAtTime(1.0, p.startSec);
-    // Clean tail fade to prevent click when clipped at clip end
-    if (p.endSec - p.startSec > 0.08) {
-      lineGain.gain.setValueAtTime(1.0, Math.max(p.startSec, p.endSec - 0.04));
-      lineGain.gain.linearRampToValueAtTime(0.001, p.endSec);
+    lineGain.gain.setValueAtTime(1.0, localStart);
+    // Clean tail fade only at true end of the speech segment
+    if (overlapEnd >= p.endSec - 0.01 && localEnd - localStart > 0.08) {
+      lineGain.gain.setValueAtTime(1.0, Math.max(localStart, localEnd - 0.04));
+      lineGain.gain.linearRampToValueAtTime(0.001, localEnd);
     }
 
     src.connect(lineGain).connect(voiceBus);
-    src.start(p.startSec);
-    src.stop(p.endSec + 0.02);
+    src.start(localStart, audioOffset, audioPlayDur);
   }
 
   // Merge adjacent/overlapping speech intervals to avoid pumping ducking curves
@@ -296,34 +351,54 @@ export function scheduleTtsWithAutoDucking(
   if (musicBus) {
     musicBus.gain.setValueAtTime(1.0, 0);
     for (const w of merged) {
-      const rampInStart = Math.max(0, w.start - 0.05);
-      const holdStart = Math.min(durationSec, w.start + 0.07);
-      const holdEnd = Math.max(holdStart, w.end - 0.16);
-      const restoreEnd = Math.min(durationSec, w.end + 0.14);
+      if (w.end < windowStartSec - 0.2 || w.start > winEndSec + 0.2) continue;
+      const ws = w.start - windowStartSec;
+      const we = w.end - windowStartSec;
+      if (ws < 0 && we > 0) {
+        musicBus.gain.setValueAtTime(musicDuckGain, 0);
+      }
+      const rampInStart = Math.max(0, Math.min(windowDurSec, ws - 0.05));
+      const holdStart = Math.max(0, Math.min(windowDurSec, ws + 0.07));
+      const holdEnd = Math.max(holdStart, Math.min(windowDurSec, we - 0.16));
+      const restoreEnd = Math.max(holdEnd, Math.min(windowDurSec, we + 0.14));
 
-      musicBus.gain.setValueAtTime(1.0, rampInStart);
-      musicBus.gain.linearRampToValueAtTime(musicDuckGain, holdStart);
+      if (ws >= 0) {
+        musicBus.gain.setValueAtTime(1.0, rampInStart);
+        musicBus.gain.linearRampToValueAtTime(musicDuckGain, holdStart);
+      }
       musicBus.gain.setValueAtTime(musicDuckGain, holdEnd);
-      musicBus.gain.linearRampToValueAtTime(1.0, restoreEnd);
+      if (we <= windowDurSec) {
+        musicBus.gain.linearRampToValueAtTime(1.0, restoreEnd);
+      }
     }
   }
 
   if (sfxBus) {
     sfxBus.gain.setValueAtTime(1.0, 0);
     for (const w of merged) {
-      const rampInStart = Math.max(0, w.start - 0.04);
-      const holdStart = Math.min(durationSec, w.start + 0.06);
-      const holdEnd = Math.max(holdStart, w.end - 0.12);
-      const restoreEnd = Math.min(durationSec, w.end + 0.12);
+      if (w.end < windowStartSec - 0.2 || w.start > winEndSec + 0.2) continue;
+      const ws = w.start - windowStartSec;
+      const we = w.end - windowStartSec;
+      if (ws < 0 && we > 0) {
+        sfxBus.gain.setValueAtTime(sfxDuckGain, 0);
+      }
+      const rampInStart = Math.max(0, Math.min(windowDurSec, ws - 0.04));
+      const holdStart = Math.max(0, Math.min(windowDurSec, ws + 0.06));
+      const holdEnd = Math.max(holdStart, Math.min(windowDurSec, we - 0.12));
+      const restoreEnd = Math.max(holdEnd, Math.min(windowDurSec, we + 0.12));
 
-      sfxBus.gain.setValueAtTime(1.0, rampInStart);
-      sfxBus.gain.linearRampToValueAtTime(sfxDuckGain, holdStart);
+      if (ws >= 0) {
+        sfxBus.gain.setValueAtTime(1.0, rampInStart);
+        sfxBus.gain.linearRampToValueAtTime(sfxDuckGain, holdStart);
+      }
       sfxBus.gain.setValueAtTime(sfxDuckGain, holdEnd);
-      sfxBus.gain.linearRampToValueAtTime(1.0, restoreEnd);
+      if (we <= windowDurSec) {
+        sfxBus.gain.linearRampToValueAtTime(1.0, restoreEnd);
+      }
     }
   }
 
-  return { placedCount: placed.length };
+  return { placedCount: localPlacedCount };
 }
 
 export async function previewDecodedSegmentsInSpeaker(segments: DecodedTtsSegment[]): Promise<void> {

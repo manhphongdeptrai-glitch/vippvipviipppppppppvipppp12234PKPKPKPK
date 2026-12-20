@@ -1859,9 +1859,7 @@ export class VfxSystem {
         pr.vx = vx;
         pr.vy = vy;
         pr.vz = vz;
-        const rangeCap = Math.max(24, opts?.maxRange ?? 78);
-        const minLifeForRange = (rangeCap + 10) / spd;
-        pr.life = Math.max(mode === 'bolt' ? 2.8 : 3.4, minLifeForRange);
+        pr.life = mode === 'bolt' ? 2.6 : 3.2;
         pr.damage = damage;
         pr.fromEnemy = fromEnemy;
         pr.ownerId = ownerId;
@@ -1873,7 +1871,7 @@ export class VfxSystem {
         pr.turnRate = opts?.turnRate ?? (mode === 'bolt' ? 0 : 9.0);
         pr.returning = false;
         pr.traveled = 0;
-        pr.maxRange = rangeCap;
+        pr.maxRange = opts?.maxRange ?? 24;
         pr.speed = spd;
         pr.radius = mode === 'bolt' ? 0.6 : 1.05;
         pr.bladeMesh.visible = mode !== 'bolt';
@@ -2211,20 +2209,10 @@ export class VfxSystem {
       const stepDx = pr.vx * dt;
       const stepDy = pr.vy * dt;
       const stepDz = pr.vz * dt;
-      pr.prevX = pr.mesh.position.x;
-      pr.prevY = pr.mesh.position.y;
-      pr.prevZ = pr.mesh.position.z;
       pr.mesh.position.x += stepDx;
       pr.mesh.position.y += stepDy;
       pr.mesh.position.z += stepDz;
       pr.traveled += Math.hypot(stepDx, stepDy, stepDz);
-      if (pr.mode === 'bolt' && pr.maxRange > 0 && pr.traveled > pr.maxRange + 8) {
-        pr.active = false;
-        pr.mesh.visible = false;
-        pr.streak.active = false;
-        pr.streak.mesh.visible = false;
-        continue;
-      }
 
       if (pr.mode !== 'bolt') {
         pr.mesh.rotation.y += dt * 18;
