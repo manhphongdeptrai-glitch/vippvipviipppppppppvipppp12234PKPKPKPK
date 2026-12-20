@@ -111,6 +111,7 @@ export class CommentatorSystem {
   private activeSource: AudioBufferSourceNode | null = null;
   private playbackToken = 0;
   private geminiReady: boolean | null = null;
+  private geminiCooldownUntil = 0;
 
   constructor() {
     this.settings = this.loadSettings();
@@ -324,11 +325,17 @@ export class CommentatorSystem {
   }
 
   private async ensureGeminiStatus(): Promise<boolean> {
+    if (Date.now() < this.geminiCooldownUntil) return false;
     if (this.geminiReady !== null) return this.geminiReady;
     try {
       const res = await fetch('/api/tts/status');
       if (res.ok) {
-        const data = (await res.json()) as { geminiReady?: boolean };
+        const data = (await res.json()) as { geminiReady?: boolean; geminiRateLimited?: boolean; geminiCooldownSec?: number };
+        if (data.geminiRateLimited) {
+          this.geminiCooldownUntil = Date.now() + Math.max(60, data.geminiCooldownSec || 600) * 1000;
+          this.geminiReady = false;
+          return false;
+        }
         this.geminiReady = Boolean(data.geminiReady);
         return this.geminiReady;
       }
@@ -388,6 +395,10 @@ export class CommentatorSystem {
         style: this.getStylePromptForLine(line),
       }),
     });
+    if (res.headers.get('X-TTS-RateLimited') === '1') {
+      this.geminiCooldownUntil = Date.now() + 15 * 60 * 1000;
+      this.geminiReady = false;
+    }
     if (!res.ok) return null;
     const arr = await res.arrayBuffer();
     if (arr.byteLength < 256) return null;
@@ -479,8 +490,9 @@ export class CommentatorSystem {
     }
 
     const engine = this.settings.voiceEngine;
+    const geminiAllowed = Date.now() >= this.geminiCooldownUntil;
     const useGeminiFirst =
-      engine === 'gemini' || (engine === 'auto' && (await this.ensureGeminiStatus()));
+      geminiAllowed && (engine === 'gemini' || (engine === 'auto' && (await this.ensureGeminiStatus())));
     const providers: Array<'gemini' | 'edge'> = useGeminiFirst ? ['gemini', 'edge'] : ['edge'];
 
     for (const provider of providers) {

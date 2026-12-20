@@ -927,7 +927,7 @@ export class CombatSystem {
         caster.yaw = Math.atan2(dx, dz);
       }
     } else {
-      const fwdDist = skill.category === 'melee' ? 4.2 : Math.min(Math.max(skill.castRange, 14), 22);
+      const fwdDist = skill.category === 'melee' ? 4.2 : Math.max(14, skill.castRange);
       caster.pendingTargetPos.set(
         caster.pos.x + Math.sin(caster.yaw) * fwdDist,
         caster.pos.y + 1.4,
@@ -1153,7 +1153,7 @@ export class CombatSystem {
       }
     }
 
-    // 2. Projectile & Forward Chưởng Skills (shoots 12-22m forward & upward toward Boss heads!)
+    // 2. Projectile & Forward Chưởng Skills (supports full 60-75m+ upgraded castRange toward targets & Boss heads!)
     if (skill.projectileSpeed > 0) {
       const count = skill.slot === 10 || skill.isMultiHit ? 3 : 1;
       const startX = caster.pos.x + Math.sin(caster.yaw) * 1.1;
@@ -1165,10 +1165,10 @@ export class CombatSystem {
       const dist3D = Math.max(0.5, Math.hypot(aimDx, aimDy, aimDz));
       const pitchSin = THREE.MathUtils.clamp(aimDy / dist3D, -0.45, 0.94);
       const horizCos = Math.sqrt(Math.max(0.12, 1 - pitchSin * pitchSin));
-      const speed = Math.max(26, skill.projectileSpeed);
+      const speed = Math.max(40, skill.projectileSpeed);
 
       for (let i = 0; i < count; i++) {
-        const spread = (i - (count - 1) / 2) * 0.16;
+        const spread = (i - (count - 1) / 2) * 0.14;
         const ang = caster.yaw + spread;
         const dmg = Math.round((caster.attackPower * skill.damageMultiplier * dmgScale) / (count > 1 ? 1.65 : 1));
         const vx = Math.sin(ang) * speed * horizCos;
@@ -1187,25 +1187,28 @@ export class CombatSystem {
           caster.id,
           caster.team,
           skill.knockback,
+          { mode: 'bolt', targetId: caster.targetId || undefined, maxRange: Math.max(24, skill.castRange) },
         );
       }
-      const reachProj = Math.min(Math.max(skill.castRange, 14), 22);
+      const reachProj = Math.max(14, skill.castRange);
+      const pendingDist = Math.hypot(caster.pendingTargetPos.x - caster.pos.x, caster.pendingTargetPos.z - caster.pos.z);
+      const fxDist = pendingDist > 2.0 && pendingDist <= reachProj + 6 ? pendingDist : reachProj;
       this._impactVec.set(
-        caster.pos.x + Math.sin(caster.yaw) * reachProj,
-        Math.max(caster.pos.y + 1.35, caster.pendingTargetPos.y),
-        caster.pos.z + Math.cos(caster.yaw) * reachProj,
+        caster.pos.x + Math.sin(caster.yaw) * fxDist,
+        pendingDist > 2.0 && pendingDist <= reachProj + 6 ? Math.max(caster.pos.y + 1.2, caster.pendingTargetPos.y) : caster.pos.y + 1.35,
+        caster.pos.z + Math.cos(caster.yaw) * fxDist,
       );
-      this.vfx.spawnBeamStreak(startX, startY, startZ, this._impactVec.x, this._impactVec.y, this._impactVec.z, color, 1.35, 0.28);
+      this.vfx.spawnBeamStreak(startX, startY, startZ, this._impactVec.x, this._impactVec.y, this._impactVec.z, color, 1.35, 0.34);
       this.skillVfx?.triggerSkillImpactVFX(skill.definition, caster.pos, this._impactVec, caster.yaw);
       this.callbacks.onSkillStageAudio?.('projectile', skill, caster.pos);
       return;
     }
 
-    // 3. Forward Wave / Area / Melee / Ultimate Impact Center (launches 10-20m forward instead of dropping at feet!)
+    // 3. Forward Wave / Area / Melee / Ultimate Impact Center (launches full castRange forward without 20m cap!)
     const forwardReach =
       skill.category === 'melee'
         ? 3.2
-        : Math.min(Math.max(skill.castRange * 0.85, 11), 20);
+        : Math.max(11, skill.castRange * 0.92);
     const hasPendingDir = Math.hypot(caster.pendingTargetPos.x - caster.pos.x, caster.pendingTargetPos.z - caster.pos.z) > 2.0;
     const cx =
       skill.category === 'melee'

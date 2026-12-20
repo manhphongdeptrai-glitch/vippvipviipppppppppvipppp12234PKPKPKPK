@@ -4272,14 +4272,38 @@ export class GameEngine {
       }
     }
 
-    // Unified Projectile Collision Check (Active-Projectile Fast Exit + Squared-Distance Reject)
+    // Unified Projectile Collision Check (Active-Projectile Fast Exit + Swept Segment Anti-Tunneling)
     if (this.vfx.hasActiveProjectiles()) {
       for (let i = 0; i < this.vfx.projectiles.length; i++) {
         const pr = this.vfx.projectiles[i];
         if (!pr.active) continue;
-        if (pr.ownerId === 'player' || pr.mesh.position.distanceToSquared(this.camera.position) < 90 * 90) {
+        if (pr.ownerId === 'player' || pr.mesh.position.distanceToSquared(this.camera.position) < 150 * 150) {
           this.battlefield.hitTrapOrStructureAt(pr.mesh.position, pr.damage * 0.75, pr.team);
         }
+        const currPos = pr.mesh.position;
+        const segX = currPos.x - pr.prevX;
+        const segY = currPos.y - pr.prevY;
+        const segZ = currPos.z - pr.prevZ;
+        const segLenSq = segX * segX + segY * segY + segZ * segZ;
+
+        const distSqToSeg = (tx: number, ty: number, tz: number): number => {
+          if (segLenSq < 0.0001) {
+            const dx = currPos.x - tx;
+            const dy = currPos.y - ty;
+            const dz = currPos.z - tz;
+            return dx * dx + dy * dy + dz * dz;
+          }
+          const t = THREE.MathUtils.clamp(
+            ((tx - pr.prevX) * segX + (ty - pr.prevY) * segY + (tz - pr.prevZ) * segZ) / segLenSq,
+            0,
+            1,
+          );
+          const cx = pr.prevX + segX * t - tx;
+          const cy = pr.prevY + segY * t - ty;
+          const cz = pr.prevZ + segZ * t - tz;
+          return cx * cx + cy * cy + cz * cz;
+        };
+
       for (let t = 0; t < this._targetsCache.length; t++) {
         const tg = this._targetsCache[t];
         if (tg.dead || tg.team === pr.team) continue;
@@ -4288,36 +4312,34 @@ export class GameEngine {
         let hit = false;
         if (tg.isBoss && tg.hitboxes) {
           const hb = tg.hitboxes;
-          const pPos = pr.mesh.position;
           const hr = pr.radius + hb.head.radius + 1.0;
           const br = pr.radius + hb.body.radius + 1.2;
           const lr = pr.radius + hb.legs.radius + 1.0;
           const ar = pr.radius + hb.armor.radius + 1.2;
-          if (pPos.distanceToSquared(hb.head.pos) <= hr * hr) {
+          if (distSqToSeg(hb.head.pos.x, hb.head.pos.y, hb.head.pos.z) <= hr * hr) {
             matchedZone = 'head';
             hit = true;
-          } else if (pPos.distanceToSquared(hb.armor.pos) <= ar * ar) {
+          } else if (distSqToSeg(hb.armor.pos.x, hb.armor.pos.y, hb.armor.pos.z) <= ar * ar) {
             matchedZone = 'armor';
             hit = true;
-          } else if (pPos.distanceToSquared(hb.body.pos) <= br * br) {
+          } else if (distSqToSeg(hb.body.pos.x, hb.body.pos.y, hb.body.pos.z) <= br * br) {
             matchedZone = 'body';
             hit = true;
-          } else if (pPos.distanceToSquared(hb.legs.pos) <= lr * lr) {
+          } else if (distSqToSeg(hb.legs.pos.x, hb.legs.pos.y, hb.legs.pos.z) <= lr * lr) {
             matchedZone = 'legs';
             hit = true;
           }
         } else {
           const targetAimY = tg.pos.y + 1.4;
-          const dx = pr.mesh.position.x - tg.pos.x;
-          const dy = pr.mesh.position.y - targetAimY;
-          const dz = pr.mesh.position.z - tg.pos.z;
           const hitR = pr.radius + tg.radius;
-          hit = dx * dx + dy * dy + dz * dz < hitR * hitR;
+          hit = distSqToSeg(tg.pos.x, targetAimY, tg.pos.z) < hitR * hitR;
         }
 
         if (hit) {
           pr.active = false;
           pr.mesh.visible = false;
+          pr.streak.active = false;
+          pr.streak.mesh.visible = false;
           this._knockVec.set(
             pr.mesh.position.x - tg.pos.x,
             0,

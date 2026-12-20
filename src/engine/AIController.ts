@@ -920,7 +920,13 @@ export class AIController {
     const engageRange = Math.max(chosenSkill.castRange, f.charDef.preferredRange);
     const skipHeavySkills = Boolean(lodOptions?.skipParticles);
 
-    if (f.aiPhase !== 'PURSUIT' && !f.combatMove && dist <= Math.max(6.4, chosenSkill.castRange + target.radius * 0.6)) {
+    const isLongRangeSkill =
+      chosenSkill.category === 'ranged' || chosenSkill.projectileSpeed > 0 || chosenSkill.castRange >= 50;
+    if (
+      !f.combatMove &&
+      (f.aiPhase !== 'PURSUIT' || isLongRangeSkill) &&
+      dist <= Math.max(6.4, chosenSkill.castRange + target.radius * 0.6)
+    ) {
       if (this.movementEngine && !f.grounded && f.movement.jumpCount < f.movement.profile.maxJumps && Math.random() < 0.14) {
         this._yawRef.yaw = f.yaw;
         this.movementEngine.executeMovementSkill(f.movement, 'multi_jump', f.pos, this._yawRef, obstacles, {
@@ -932,7 +938,7 @@ export class AIController {
         f.yaw = this._yawRef.yaw;
       }
 
-      if (chosenSkill.slot === 1 || Math.random() < 0.58) {
+      if ((chosenSkill.slot === 1 || (Math.random() < 0.58 && !isLongRangeSkill)) && dist <= 13.5) {
         if (this.tryPickDynamicCombatMove(f, target, dist, combat)) {
           f.aiState = 'ATTACK';
           f.animTimer += dt;

@@ -95,15 +95,40 @@ function getAudioForElement(el: SkillElement, cat9: SkillCategory9): {
   }
 }
 
+function isRangedChuongSkill(spec: RawSkillSpec): boolean {
+  return (
+    spec.slot > 220 ||
+    (spec.projSpeed != null && spec.projSpeed > 0) ||
+    spec.animType === 'ranged' ||
+    spec.pattern === 'plasma_beam' ||
+    spec.vfxType === 'beam' ||
+    (spec.cat9 !== 'teleportation' &&
+      spec.cat9 !== 'defensive' &&
+      spec.cat9 !== 'transformation' &&
+      spec.cat9 !== 'internal_energy' &&
+      spec.cat9 !== 'single_target' &&
+      spec.range >= 12)
+  );
+}
+
 function makeSkillDef(spec: RawSkillSpec): SkillDefinition {
   const pal = ELEMENT_PALETTE[spec.element];
   const meta = CATEGORY9_META[spec.cat9];
   const aud = getAudioForElement(spec.element, spec.cat9);
   const isUlt = spec.cat9 === 'ultimate';
   const isBig = isUlt || spec.cat9 === 'aoe' || spec.cat9 === 'transformation' || spec.radius >= 6.5;
+  const isRangedChuong = isRangedChuongSkill(spec);
+  const effectiveRange =
+    isRangedChuong && spec.slot <= 220 ? Number((spec.range + 50).toFixed(1)) : spec.range;
+  const effectiveProjSpeed =
+    spec.projSpeed && spec.projSpeed > 0
+      ? spec.slot <= 220
+        ? Number((spec.projSpeed + 16).toFixed(1))
+        : spec.projSpeed
+      : 0;
 
   const legacyCat: LegacySkillCategory =
-    spec.projSpeed && spec.projSpeed > 0
+    effectiveProjSpeed > 0 || spec.animType === 'ranged'
       ? 'ranged'
       : spec.animType === 'flyDive' || spec.effect === 'teleport'
         ? 'mobility'
@@ -166,14 +191,14 @@ function makeSkillDef(spec: RawSkillSpec): SkillDefinition {
       allowSlowMo: isUlt,
     },
     combat: {
-      castRange: spec.range,
+      castRange: effectiveRange,
       hitboxRadius: spec.radius,
       damageMultiplier: spec.dmg,
       cooldown: spec.cd,
       mpCost: spec.mp,
       castTime: spec.castTime,
       knockback: spec.knock,
-      projectileSpeed: spec.projSpeed || 0,
+      projectileSpeed: effectiveProjSpeed,
       isMultiHit: Boolean(spec.multiHit),
       hitCount: spec.multiHit ? 3 : 1,
       maxTargets: spec.cat9 === 'single_target' ? 2 : isUlt ? 24 : 14,
@@ -181,7 +206,7 @@ function makeSkillDef(spec: RawSkillSpec): SkillDefinition {
     },
     performance: {
       budgetCost: isUlt ? 8 : isBig ? 5 : 2,
-      lodDistance: isUlt ? 190 : 120,
+      lodDistance: isUlt ? 220 : isRangedChuong ? 180 : 120,
       poolPriority: isUlt ? 5 : isBig ? 4 : 2,
       minQualityForFullLayers: isUlt ? 'high' : 'medium',
     },
@@ -546,8 +571,8 @@ function buildRanged800Expansion(): RawSkillSpec[] {
     const rarity: SkillRarity =
       i % 25 === 0 ? 'mythic' : i % 10 === 0 ? 'legendary' : i % 4 === 0 ? 'epic' : 'rare';
 
-    const range = Number((13.5 + (i % 9) * 1.1).toFixed(1)); // 13.5m .. 22.3m forward ranged chưởng!
-    const projSpeed = 28 + (i % 7) * 2.4;
+    const range = Number((63.5 + (i % 9) * 1.1).toFixed(1)); // 63.5m .. 72.3m (+50m) forward ranged chưởng!
+    const projSpeed = Number((44 + (i % 7) * 2.4).toFixed(1));
     const dmg = Number((1.75 + (i % 8) * 0.22 + (cat9 === 'ultimate' ? 1.4 : 0)).toFixed(2));
     const cd = Number((2.2 + (i % 6) * 0.55 + (cat9 === 'ultimate' ? 4.0 : 0)).toFixed(1));
 
