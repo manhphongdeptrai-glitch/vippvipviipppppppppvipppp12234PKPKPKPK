@@ -184,6 +184,8 @@ export class GameEngine {
   private readonly banter = new BanterSystem();
   public readonly dialogueDirector = new BattleDialogueDirector();
   private onBattleDialogueSub?: (item: DialogueSubtitleItem | null) => void;
+  private onOnlineTickHook?: (dt: number, elapsed: number) => void;
+  private onOnlineActionHook?: (kind: 'attack' | 'skill' | 'dodge', slot?: number) => void;
   private lastDialogueCtxAt = 0;
   private enemies: EnemyManager;
   private combat: CombatSystem;
@@ -1140,6 +1142,19 @@ export class GameEngine {
     return this.pipeline.renderer.domElement;
   }
 
+  public captureScreenshotDataUrl(): string | null {
+    try {
+      if (this.cameraMode === 'multistream' && this._multiViews.length > 0) {
+        this.pipeline.renderMultiStreamViews(this.scene, this._multiViews);
+      } else {
+        this.pipeline.renderFrame(this.scene, this.camera);
+      }
+      return this.pipeline.renderer.domElement.toDataURL('image/jpeg', 0.92);
+    } catch {
+      return null;
+    }
+  }
+
   public setCameraMode(mode: CameraMode) {
     this.audio.unlock();
     if (this.cameraMode !== mode) {
@@ -1830,6 +1845,7 @@ export class GameEngine {
     const nearest = this.findNearestHostileForPlayer(skill.castRange + 6);
     const targetPos = nearest ? nearest.pos : null;
     this.combat.startSkillCast(f, skill, targetPos);
+    this.onOnlineActionHook?.('skill', slot);
     if (this.offlineExportPaused) {
       this.pushOfflineAudioCue('skill', 0.88, { x: f.pos.x, y: f.pos.y, z: f.pos.z });
     }
@@ -2224,6 +2240,7 @@ export class GameEngine {
       this.pushOfflineAudioCue('dodge', 0.72, { x: p.pos.x, y: p.pos.y, z: p.pos.z });
     }
     this.triggerBanterWithVoice(p, 'dodge', 2);
+    this.onOnlineActionHook?.('dodge');
   }
 
   public triggerAerialFlip(
@@ -2377,6 +2394,7 @@ export class GameEngine {
       this.battlefield.hitTrapOrStructureAt(this.playerFighter.pos, this.playerFighter.attackPower, this.playerFighter.team);
     }
     this.triggerCombatMove(moveId, dirOverride);
+    this.onOnlineActionHook?.('attack', 0);
   }
 
   public castSkill(skill: 'flame' | 'frost' | 'storm' | 'aegis') {
@@ -4990,6 +5008,7 @@ export class GameEngine {
     }
 
     this.syncHudIfReady(realDt, p);
+    this.onOnlineTickHook?.(realDt, elapsed);
   }
 
   private syncHudIfReady(realDt: number, p: FighterRuntime | undefined) {
@@ -6254,6 +6273,48 @@ export class GameEngine {
           commentator: this.commentator,
           videoExport: this.videoExport,
         }),
+    };
+  }
+
+  public getOnlineMultiplayerBridge() {
+    return {
+      getScene: () => this.scene,
+      getTextures: () => this.textures,
+      getVfx: () => this.vfx,
+      getGroundHeightAt: (x: number, z: number) => this.terrain.getHeightAt(x, z),
+      getPlayerSnapshot: () => {
+        const p = this.playerFighter;
+        if (!p) return null;
+        return {
+          x: p.pos.x,
+          y: p.pos.y,
+          z: p.pos.z,
+          yaw: p.yaw,
+          vx: p.movement.vx,
+          vy: p.movement.vy,
+          vz: p.movement.vz,
+          animState: p.animState,
+          characterId: p.charDef.id,
+          weaponStyle: p.charDef.weapon,
+          dead: p.dead,
+        };
+      },
+      setPlayerPosition: (x: number, z: number) => {
+        const p = this.playerFighter;
+        if (!p) return;
+        const gy = this.terrain.getHeightAt(x, z);
+        p.pos.set(x, gy, z);
+        p.vel.set(0, 0, 0);
+        p.movement.vx = 0;
+        p.movement.vy = 0;
+        p.movement.vz = 0;
+      },
+      setOnlineTickHook: (cb: ((dt: number, elapsed: number) => void) | undefined) => {
+        this.onOnlineTickHook = cb;
+      },
+      setOnlineActionHook: (cb: ((kind: 'attack' | 'skill' | 'dodge', slot?: number) => void) | undefined) => {
+        this.onOnlineActionHook = cb;
+      },
     };
   }
 
