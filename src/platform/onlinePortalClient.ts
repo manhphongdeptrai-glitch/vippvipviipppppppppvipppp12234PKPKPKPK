@@ -333,13 +333,13 @@ export const FAQ_KNOWLEDGE_BASE: Array<{ id: string; qVi: string; aVi: string; t
   {
     id: 'faq_giftcode',
     qVi: 'Nhập Giftcode tân thủ ở đâu?',
-    aVi: 'Đăng nhập tài khoản rồi mở Cổng Game [P] -> Tab "Quà, Mail & Điểm Danh". Thử ngay các mã tân thủ: OMEGA2026, TANTHU2026 hoặc TITANSLAYER.',
+    aVi: 'Đăng nhập tài khoản rồi mở Cổng Game [F1] -> Tab "Quà, Mail & Điểm Danh". Thử ngay các mã tân thủ: OMEGA2026, TANTHU2026 hoặc TITANSLAYER.',
     tags: ['giftcode', 'quà', 'mã thưởng'],
   },
   {
     id: 'faq_controls',
     qVi: 'Quên phím tắt chiêu thức hoặc tìm nhanh tính năng ở đâu?',
-    aVi: 'Nhấn [Ctrl+K] bất kỳ lúc nào để mở Thanh Tìm Nhanh Command Palette, hoặc nhấn [P] / [F1] để xem toàn bộ Bảng Phím Tắt & Kiểm Tra Tay Cầm Gamepad.',
+    aVi: 'Nhấn [Ctrl+K] bất kỳ lúc nào để mở Thanh Tìm Nhanh Command Palette, hoặc nhấn [F1] / [F2] để xem toàn bộ Bảng Phím Tắt & Kiểm Tra Tay Cầm Gamepad.',
     tags: ['phím tắt', 'ctrl+k', 'tay cầm'],
   },
   {

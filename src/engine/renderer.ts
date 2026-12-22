@@ -76,6 +76,15 @@ export interface AdaptivePerfBudget {
   particleCapRatio: number;
 }
 
+export interface TurboStats {
+  enabled: boolean;
+  renderScale: number;
+  ewmaFrameMs: number;
+  shadowInterval: number;
+  particleCapRatio: number;
+  composerBypassed: boolean;
+}
+
 export interface RenderPipeline {
   renderer: THREE.WebGLRenderer;
   composer: EffectComposer | null;
@@ -83,6 +92,10 @@ export interface RenderPipeline {
   isSoftwareGl: boolean;
   lighting: SkyAndLightingRig;
   setQuality: (quality: GraphicsQuality) => void;
+  setTurbo200Fps: (enabled: boolean) => void;
+  isTurbo200Fps: () => boolean;
+  getTurboStats: () => TurboStats;
+  getEwmaFrameMs: () => number;
   setVfxIntensity: (value: number) => void;
   getVfxIntensity: () => number;
   recordFrameMs: (frameMs: number) => void;
@@ -177,9 +190,9 @@ export function createRenderPipeline(
     const rawDpr = Math.max(1, window.devicePixelRatio || 1);
     if (quality === 'low') return 0.85;
     if (quality === 'medium') return 1.0;
-    if (quality === 'high') return Math.min(rawDpr, 1.35);
-    if (quality === 'ultra') return Math.min(rawDpr, 1.6);
-    return Math.min(rawDpr, 2.0);
+    if (quality === 'high') return Math.min(rawDpr, 1.15);
+    if (quality === 'ultra') return Math.min(rawDpr, 1.4);
+    return Math.min(rawDpr, 1.75);
   };
 
   const renderer = new THREE.WebGLRenderer({
@@ -477,11 +490,27 @@ export function createRenderPipeline(
     applyWeatherVisuals();
   };
 
+  let lastSunX = Number.NaN;
+  let lastSunZ = Number.NaN;
+  let lastShadowSunX = Number.NaN;
+  let lastShadowSunZ = Number.NaN;
+  let shadowPosDirty = true;
+
   const updateSunTarget = (x: number, z: number) => {
+    if (Math.abs(x - lastSunX) < 0.5 && Math.abs(z - lastSunZ) < 0.5) return;
+    lastSunX = x;
+    lastSunZ = z;
     sunLight.target.position.set(x, 0, z);
     sunLight.position.set(x + sunOffset.x, sunOffset.y, z + sunOffset.z);
     skyMesh.position.set(x, 0, z);
     godRaysGroup.position.set(x, 0, z);
+    if (
+      Number.isNaN(lastShadowSunX) ||
+      Math.abs(x - lastShadowSunX) >= 2.5 ||
+      Math.abs(z - lastShadowSunZ) >= 2.5
+    ) {
+      shadowPosDirty = true;
+    }
   };
 
   const updateAtmosphere = (
@@ -609,33 +638,137 @@ export function createRenderPipeline(
     syncBloomStrength();
   };
 
+  let turbo200Enabled = false;
+  let turboRenderScale = 1.0;
+  let lastTurboScaleAtMs = 0;
+  let lastScissorActive = true;
+  let lastViewportW = -1;
+  let lastViewportH = -1;
+  let lastRenderedW = width;
+  let lastRenderedH = height;
+
   const syncResolution = (w: number, h: number) => {
     const safeW = Math.max(1, Math.round(w));
     const safeH = Math.max(1, Math.round(h));
-    const dpr = isSoftwareGl ? 1 : getTargetDpr(currentQuality);
+    lastRenderedW = safeW;
+    lastRenderedH = safeH;
+    const baseDpr = isSoftwareGl ? 1 : getTargetDpr(currentQuality);
+    const dpr = turbo200Enabled && !isSoftwareGl ? Math.max(0.68, Math.min(1.0, baseDpr) * turboRenderScale) : baseDpr;
     renderer.setPixelRatio(dpr);
     renderer.setSize(safeW, safeH, false);
-    if (composer) {
+    if (composer && !turbo200Enabled) {
       composer.setPixelRatio(dpr);
       composer.setSize(safeW, safeH);
       bloomPass?.resolution.set(Math.max(1, Math.floor(safeW / 2)), Math.max(1, Math.floor(safeH / 2)));
     }
+    lastViewportW = -1;
+    lastViewportH = -1;
   };
 
   const applyQualityCapabilities = (quality: GraphicsQuality) => {
-    const allowEnv = quality !== 'low' && !isSoftwareGl;
+    const fast = quality === 'low' || turbo200Enabled;
+    const allowEnv = quality !== 'low' && !isSoftwareGl && !turbo200Enabled;
     scene.environment = allowEnv ? envRT.texture : null;
-    skyUniforms.uFastMode.value = quality === 'low' ? 1 : 0;
+    skyUniforms.uFastMode.value = fast ? 1 : 0;
+  };
+
+  const applyTurboGovernorTier = (tier: 0 | 1 | 2) => {
+    if (tier === 0) {
+      adaptiveBudget.shadowInterval = 18;
+      adaptiveBudget.particleCapRatio = 0.62;
+      adaptiveBudget.highHeroRigs = 16;
+      adaptiveBudget.mediumHeroRigs = 14;
+      adaptiveBudget.allowGodRays = false;
+    } else if (tier === 1) {
+      adaptiveBudget.shadowInterval = 28;
+      adaptiveBudget.particleCapRatio = 0.44;
+      adaptiveBudget.highHeroRigs = 12;
+      adaptiveBudget.mediumHeroRigs = 18;
+      adaptiveBudget.allowGodRays = false;
+    } else {
+      adaptiveBudget.shadowInterval = 42;
+      adaptiveBudget.particleCapRatio = 0.30;
+      adaptiveBudget.highHeroRigs = 9;
+      adaptiveBudget.mediumHeroRigs = 21;
+      adaptiveBudget.allowGodRays = false;
+    }
+    godRaysGroup.visible = false;
   };
 
   const recordFrameMs = (frameMs: number) => {
     if (isSoftwareGl || frameMs <= 0 || frameMs > 250) return;
-    // Track telemetry only — NEVER mutate render resolution, bloom, shadows, or hero rigs dynamically!
-    ewmaFrameMs = ewmaFrameMs * 0.85 + frameMs * 0.15;
+    ewmaFrameMs = ewmaFrameMs * 0.84 + frameMs * 0.16;
+
+    // Dynamic 4.5ms Turbo 200-FPS Governor (only active when user opts into Turbo 200 mode)
+    if (!turbo200Enabled) return;
+
+    const now = performance.now();
+    const canRescale = now - lastTurboScaleAtMs >= 450;
+
+    if (ewmaFrameMs > 5.4) {
+      applyTurboGovernorTier(ewmaFrameMs > 8.2 ? 2 : 1);
+      if (canRescale && turboRenderScale > 0.68) {
+        turboRenderScale = Math.max(0.68, Math.round((turboRenderScale - 0.06) * 100) / 100);
+        adaptiveBudget.renderScale = turboRenderScale;
+        lastTurboScaleAtMs = now;
+        syncResolution(lastRenderedW || mount.clientWidth, lastRenderedH || mount.clientHeight);
+      }
+    } else if (ewmaFrameMs < 3.6) {
+      applyTurboGovernorTier(0);
+      if (canRescale && turboRenderScale < 1.0) {
+        turboRenderScale = Math.min(1.0, Math.round((turboRenderScale + 0.04) * 100) / 100);
+        adaptiveBudget.renderScale = turboRenderScale;
+        lastTurboScaleAtMs = now;
+        syncResolution(lastRenderedW || mount.clientWidth, lastRenderedH || mount.clientHeight);
+      }
+    }
   };
 
+  const setTurbo200Fps = (enabled: boolean) => {
+    if (turbo200Enabled === enabled) return;
+    turbo200Enabled = enabled;
+    turboRenderScale = enabled ? 1.0 : 1.0;
+    lastTurboScaleAtMs = performance.now();
+
+    if (enabled) {
+      // Bypass EffectComposer + UnrealBloomPass + OutputPass; use direct native ACESFilmic framebuffer render
+      bloomEnabled = false;
+      adaptiveBudget.renderScale = 1.0;
+      if (!isSoftwareGl) {
+        renderer.shadowMap.enabled = currentQuality !== 'low';
+        renderer.shadowMap.type = THREE.BasicShadowMap;
+        sunLight.castShadow = currentQuality !== 'low';
+        sunLight.shadow.mapSize.set(512, 512);
+        if (sunLight.shadow.map) {
+          sunLight.shadow.map.dispose();
+          sunLight.shadow.map = null;
+        }
+        renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled;
+      }
+      applyTurboGovernorTier(0);
+      weatherInst.visible = currentQuality !== 'low' && !isSoftwareGl;
+      applyQualityCapabilities(currentQuality);
+      syncResolution(mount.clientWidth, mount.clientHeight);
+      shadowPosDirty = true;
+    } else {
+      // Restore exact original preset configuration cleanly
+      setQuality(currentQuality);
+    }
+  };
+
+  const isTurbo200Fps = (): boolean => turbo200Enabled;
+  const getEwmaFrameMs = (): number => Math.round(ewmaFrameMs * 10) / 10;
+  const getTurboStats = (): TurboStats => ({
+    enabled: turbo200Enabled,
+    renderScale: turboRenderScale,
+    ewmaFrameMs: Math.round(ewmaFrameMs * 10) / 10,
+    shadowInterval: adaptiveBudget.shadowInterval,
+    particleCapRatio: adaptiveBudget.particleCapRatio,
+    composerBypassed: turbo200Enabled || !composer || !bloomEnabled || isSoftwareGl,
+  });
+
   const getAdaptiveBudget = (): AdaptivePerfBudget => adaptiveBudget;
-  const isFastMode = (): boolean => currentQuality === 'low';
+  const isFastMode = (): boolean => currentQuality === 'low' || turbo200Enabled;
 
   const setQuality = (quality: GraphicsQuality) => {
     currentQuality = quality;
@@ -698,9 +831,9 @@ export function createRenderPipeline(
       bloomEnabled = true;
       adaptiveBudget.allowGodRays = true;
       adaptiveBudget.particleCapRatio = 1.0;
-      adaptiveBudget.shadowInterval = 10;
-      adaptiveBudget.highHeroRigs = 22;
-      adaptiveBudget.mediumHeroRigs = 8;
+      adaptiveBudget.shadowInterval = 16;
+      adaptiveBudget.highHeroRigs = 4;
+      adaptiveBudget.mediumHeroRigs = 3;
       if (bloomPass) {
         bloomPass.radius = ENGINE_TUNING_100.bloomRadius.high;
         bloomPass.threshold = ENGINE_TUNING_100.bloomThreshold.high;
@@ -729,12 +862,21 @@ export function createRenderPipeline(
       adaptiveBudget.mediumHeroRigs = 18;
     }
 
+    if (turbo200Enabled) {
+      bloomEnabled = false;
+      renderer.shadowMap.type = THREE.BasicShadowMap;
+      sunLight.shadow.mapSize.set(512, 512);
+      applyTurboGovernorTier(0);
+    }
+
     if (sunLight.shadow.map) {
       sunLight.shadow.map.dispose();
       sunLight.shadow.map = null;
     }
     renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled;
+    shadowPosDirty = true;
     syncAtmosphereForQuality(quality);
+    if (turbo200Enabled) godRaysGroup.visible = false;
     applyQualityCapabilities(quality);
     syncResolution(mount.clientWidth, mount.clientHeight);
   };
@@ -784,26 +926,38 @@ export function createRenderPipeline(
     syncResolution(safeW, safeH);
   };
 
+  const _tmpSize = new THREE.Vector2();
   const renderFrame = (sc: THREE.Scene, cam: THREE.PerspectiveCamera) => {
     if (renderer.shadowMap.enabled) {
       shadowFrameCounter++;
-      if (shadowFrameCounter % adaptiveBudget.shadowInterval === 0) {
+      const interval = adaptiveBudget.shadowInterval;
+      if (shadowFrameCounter % interval === 0 && (shadowPosDirty || shadowFrameCounter % (interval * 4) === 0)) {
         renderer.shadowMap.needsUpdate = true;
+        shadowPosDirty = false;
+        lastShadowSunX = lastSunX;
+        lastShadowSunZ = lastSunZ;
       }
     }
-    renderer.setScissorTest(false);
+    if (lastScissorActive) {
+      renderer.setScissorTest(false);
+      lastScissorActive = false;
+    }
     const size = renderer.getSize(_tmpSize);
-    renderer.setViewport(0, 0, size.x, size.y);
-    if (composer && bloomEnabled && !isSoftwareGl) {
+    if (size.x !== lastViewportW || size.y !== lastViewportH) {
+      renderer.setViewport(0, 0, size.x, size.y);
+      lastViewportW = size.x;
+      lastViewportH = size.y;
+    }
+    if (!turbo200Enabled && composer && bloomEnabled && !isSoftwareGl) {
       composer.render();
     } else {
       renderer.render(sc, cam);
     }
   };
 
-  const _tmpSize = new THREE.Vector2();
   const renderMultiStreamViews = (sc: THREE.Scene, views: MultiStreamView[]) => {
     renderer.setScissorTest(true);
+    lastScissorActive = true;
     for (let i = 0; i < views.length; i++) {
       const v = views[i];
       if (v.width <= 0 || v.height <= 0) continue;
@@ -813,6 +967,9 @@ export function createRenderPipeline(
       renderer.render(sc, v.camera);
     }
     renderer.setScissorTest(false);
+    lastScissorActive = false;
+    lastViewportW = -1;
+    lastViewportH = -1;
   };
 
   const dispose = () => {
@@ -822,6 +979,7 @@ export function createRenderPipeline(
     rayMat.dispose();
     weatherGeo.dispose();
     weatherMat.dispose();
+    weatherInst.dispose();
     envRT.dispose();
     composer?.dispose();
     renderer.dispose();
@@ -850,6 +1008,10 @@ export function createRenderPipeline(
       updateAtmosphere,
     },
     setQuality,
+    setTurbo200Fps,
+    isTurbo200Fps,
+    getTurboStats,
+    getEwmaFrameMs,
     setVfxIntensity,
     getVfxIntensity,
     recordFrameMs,

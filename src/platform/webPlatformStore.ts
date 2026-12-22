@@ -391,13 +391,13 @@ export const PATCH_NOTES: PatchNoteItem[] = [
     titleVi: 'Nâng Cấp Nền Tảng Web Game Chuyên Nghiệp (30 Tính Năng)',
     titleEn: 'Professional Web Game Platform Upgrade (30 Features)',
     highlightsVi: [
-      'Cổng Khởi Động Điện Ảnh (Title Screen), Trung Tâm Game Hub gọn gàng & Menu Hệ Thống [P].',
+      'Cổng Khởi Động Điện Ảnh (Title Screen), Trung Tâm Game Hub gọn gàng & Menu Hệ Thống [F1].',
       'Hỗ trợ cài đặt PWA (Progressive Web App), Offline banner, SEO Schema VideoGame & Fullscreen [F11].',
       'Hồ sơ chiến binh, 12 Thành Tựu, Bảng Danh Vọng, Sao lưu/Khôi phục file Save .json an toàn.',
       'Chụp ảnh Photo Mode [F9] kèm Thư viện ảnh, Tùy chỉnh HUD (4 tông màu, tỷ lệ, độ mờ), Trợ năng & Tay cầm ảo cho di động.',
     ],
     highlightsEn: [
-      'Cinematic Title Screen launch portal, streamlined Game Hub, and System Menu [P].',
+      'Cinematic Title Screen launch portal, streamlined Game Hub, and System Menu [F1].',
       'Full PWA installability, offline indicator, VideoGame JSON-LD SEO, and Fullscreen toggle [F11].',
       'Career profile, 12 unlockable achievements, Hall of Fame records, and checksum-verified JSON Save Export/Import.',
       'Instant Photo Mode [F9] gallery, HUD Customizer (4 themes, scale/opacity), Accessibility toggles, and virtual touch controls.',

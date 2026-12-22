@@ -64,6 +64,7 @@ import { SkillLibraryModal } from './components/SkillLibraryModal';
 import { StudioInspectorModal } from './components/StudioInspectorModal';
 import { UpgradeStudioModal } from './components/UpgradeStudioModal';
 import { VirtualTouchOverlay } from './components/VirtualTouchOverlay';
+import { MinecraftReflexOverlay } from './components/MinecraftReflexOverlay';
 import { HubTabId, WebGameHubModal } from './components/WebGameHubModal';
 import { DEFAULT_APPEARANCE, INITIAL_INVENTORY, INITIAL_QUESTS } from './data/gameData';
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS } from './engine/AudioTypes';
@@ -176,6 +177,10 @@ const INITIAL_HUD: HudSnapshot = {
   fps: 60,
   frameTimeMs: 3.5,
   capacityFps: 285,
+  low1PctFps: 60,
+  frameP99Ms: 4.0,
+  turbo200Fps: false,
+  turboRenderScale: 1.0,
   drawCalls: 0,
   triangles: 0,
   isSoftwareGl: false,
@@ -384,6 +389,13 @@ function GameAppInner() {
     }
   });
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [turbo200Fps, setTurbo200Fps] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('omega_turbo_200fps_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [webglLost, setWebglLost] = useState(false);
 
   const [recording, setRecording] = useState(false);
@@ -396,6 +408,7 @@ function GameAppInner() {
     detail: string;
   } | null>(null);
   const exportedUrlTimerRef = useRef<number | null>(null);
+  const [reflexOpen, setReflexOpen] = useState(false);
 
   const [openModal, setOpenModal] = useState<
     | 'none'
@@ -474,6 +487,13 @@ function GameAppInner() {
   const frameTimeSamplesRef = useRef<number[]>([]);
   const hudRefreshHzRef = useRef<number>(webSettings.hudRefreshHz);
   const lastHudUiCommitRef = useRef<number>(0);
+  const showPerfGraphRef = useRef<boolean>(webSettings.showPerfGraph);
+  const hudRef = useRef(hud);
+  const rpgSaveRef = useRef(rpgSave);
+  const pendingPlaySecondsRef = useRef<number>(0);
+  hudRef.current = hud;
+  rpgSaveRef.current = rpgSave;
+  showPerfGraphRef.current = webSettings.showPerfGraph;
 
   const pushActivity = useCallback((kind: ActivityLogEntry['kind'], message: string) => {
     setActivityLog((prev) => [
@@ -544,6 +564,22 @@ function GameAppInner() {
     },
     [showToast],
   );
+
+  const handleToggleTurbo200 = useCallback(() => {
+    const next = !turbo200Fps;
+    setTurbo200Fps(next);
+    try {
+      window.localStorage.setItem('omega_turbo_200fps_v1', next ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+    engineRef.current?.setTurbo200Fps(next);
+    showToast(
+      next
+        ? 'Đã bật Turbo 200 FPS: Render trực tiếp + bộ điều tốc khung hình <5ms!'
+        : 'Đã tắt Turbo 200 FPS: Khôi phục đầy đủ hiệu ứng Bloom & bóng gốc.',
+    );
+  }, [turbo200Fps, showToast]);
 
   useEffect(() => {
     hudRefreshHzRef.current = webSettings.hudRefreshHz;
@@ -629,9 +665,6 @@ function GameAppInner() {
     cloudSaveSlot?.revision,
     rpgSave,
     career,
-    hud.characterName,
-    hud.mapName,
-    hud.speedKmh,
     webSettings.pendingCloudSync,
     updateWebSettings,
     showToast,
@@ -746,15 +779,18 @@ function GameAppInner() {
 
     const engine = new GameEngine(mount, DEFAULT_APPEARANCE, {
       onHudUpdate: (snapshot) => {
-        const ft =
-          typeof snapshot.frameTimeMs === 'number' && snapshot.frameTimeMs > 0
-            ? snapshot.frameTimeMs
-            : snapshot.fps > 0
-              ? 1000 / snapshot.fps
-              : 16.7;
-        frameTimeSamplesRef.current.push(ft);
-        if (frameTimeSamplesRef.current.length > 120) {
-          frameTimeSamplesRef.current.shift();
+        if (showPerfGraphRef.current) {
+          const ft =
+            typeof snapshot.frameTimeMs === 'number' && snapshot.frameTimeMs > 0
+              ? snapshot.frameTimeMs
+              : snapshot.fps > 0
+                ? 1000 / snapshot.fps
+                : 16.7;
+          const samples = frameTimeSamplesRef.current;
+          samples.push(ft);
+          if (samples.length > 120) {
+            samples.shift();
+          }
         }
         const nowMs = performance.now();
         const targetHz = document.hidden ? 4 : hudRefreshHzRef.current;
@@ -778,15 +814,11 @@ function GameAppInner() {
       onEnemyDefeated: (kind, xp, gold, name) => {
         showToast(`Đã hạ ${name} (+${xp} XP · +${gold} Vàng)`);
         setRpgSave({ ...engine.getRpgSaveState() });
-        setCareer((prev) => {
-          const next: CareerStatsState = {
-            ...prev,
-            killsMonsters: prev.killsMonsters + 1,
-            killsBosses: kind === 'boss' ? prev.killsBosses + 1 : prev.killsBosses,
-          };
-          saveCareerStats(next);
-          return next;
-        });
+        setCareer((prev) => ({
+          ...prev,
+          killsMonsters: prev.killsMonsters + 1,
+          killsBosses: kind === 'boss' ? prev.killsBosses + 1 : prev.killsBosses,
+        }));
         setQuests((prev) =>
           prev.map((q) => {
             if (q.completed || q.targetType !== kind) return q;
@@ -806,13 +838,19 @@ function GameAppInner() {
     engineRef.current = engine;
     engine.setOnBattleDialogueSubtitle((sub) => setBattleSub(sub));
 
-    // Hydrate Deep-Link URL parameters (?map=...&hero=...&seed=...&quality=...) safely
+    // Hydrate Deep-Link URL parameters (?map=...&hero=...&seed=...&quality=...&turbo=1) safely
     try {
       const params = new URLSearchParams(window.location.search);
       const qParam = params.get('quality') as GraphicsQuality | null;
       if (qParam && ['low', 'medium', 'high', 'ultra', 'cinematic'].includes(qParam)) {
         engine.setGraphicsQuality(qParam);
         setQuality(qParam);
+      }
+      const turboParam = params.get('turbo');
+      const savedTurbo = window.localStorage.getItem('omega_turbo_200fps_v1') === '1';
+      if (turboParam === '1' || (turboParam !== '0' && savedTurbo)) {
+        engine.setTurbo200Fps(true);
+        setTurbo200Fps(true);
       }
       const mapParam = params.get('map') as BattlefieldMapId | null;
       if (mapParam) {
@@ -883,34 +921,33 @@ function GameAppInner() {
     [hud.characterName, hud.mapName, pushActivity, showToast],
   );
 
-  // Career stats playtime, FPS sparkline & achievement unlock watcher
+  // Career stats playtime, FPS sparkline & achievement unlock watcher (ref-backed, zero per-second churn)
   useEffect(() => {
-    const id = window.setInterval(() => {
-      if (!pageVisible) return;
-      setFpsHistory((prev) => [...prev.slice(-31), hud.fps]);
-      if (frameTimeSamplesRef.current.length > 0) {
-        setFpsHistoryMs([...frameTimeSamplesRef.current]);
-      }
-      if (titleScreenOpen) return;
+    const flushCareer = (forceSave: boolean) => {
+      const snap = hudRef.current;
+      const saveSnap = rpgSaveRef.current;
+      const addSec = pendingPlaySecondsRef.current;
+      pendingPlaySecondsRef.current = 0;
       setCareer((prev) => {
-        const mapsVisited = prev.mapsVisited.includes(hud.mapId)
-          ? prev.mapsVisited
-          : [...prev.mapsVisited, hud.mapId];
-        const heroesPlayed = prev.heroesPlayed.includes(hud.characterId)
-          ? prev.heroesPlayed
-          : [...prev.heroesPlayed, hud.characterId];
+        const hasNewMap = !prev.mapsVisited.includes(snap.mapId);
+        const hasNewHero = !prev.heroesPlayed.includes(snap.characterId);
+        const hasNewLvl = snap.level > prev.highestLevel;
+        const hasNewSpeed = snap.speedKmh > prev.highestSpeedKmh;
+        if (!forceSave && addSec === 0 && !hasNewMap && !hasNewHero && !hasNewLvl && !hasNewSpeed) {
+          return prev;
+        }
         const next: CareerStatsState = {
           ...prev,
-          totalPlaySeconds: prev.totalPlaySeconds + 1,
-          highestLevel: Math.max(prev.highestLevel, hud.level),
-          highestSpeedKmh: Math.max(prev.highestSpeedKmh, hud.speedKmh),
-          mapsVisited,
-          heroesPlayed,
+          totalPlaySeconds: prev.totalPlaySeconds + addSec,
+          highestLevel: Math.max(prev.highestLevel, snap.level),
+          highestSpeedKmh: Math.max(prev.highestSpeedKmh, snap.speedKmh),
+          mapsVisited: hasNewMap ? [...prev.mapsVisited, snap.mapId] : prev.mapsVisited,
+          heroesPlayed: hasNewHero ? [...prev.heroesPlayed, snap.characterId] : prev.heroesPlayed,
         };
         const newlyUnlocked: string[] = [];
         for (const ach of ACHIEVEMENTS_CATALOG) {
           if (next.unlockedAchievementIds.includes(ach.id)) continue;
-          const p = ach.progress(next, rpgSave);
+          const p = ach.progress(next, saveSnap);
           if (p.cur >= p.target) newlyUnlocked.push(ach.id);
         }
         if (newlyUnlocked.length > 0) {
@@ -918,14 +955,36 @@ function GameAppInner() {
           const first = ACHIEVEMENTS_CATALOG.find((a) => a.id === newlyUnlocked[0]);
           if (first) showToast(`Mở khóa Thành Tựu: ${first.titleVi} (${first.rewardTitle})!`);
         }
-        if (next.totalPlaySeconds % 10 === 0 || newlyUnlocked.length > 0 || mapsVisited !== prev.mapsVisited || heroesPlayed !== prev.heroesPlayed) {
+        if (forceSave || newlyUnlocked.length > 0 || hasNewMap || hasNewHero) {
           saveCareerStats(next);
         }
         return next;
       });
+    };
+
+    const id = window.setInterval(() => {
+      if (!pageVisible) return;
+      if (showPerfGraphRef.current) {
+        setFpsHistory((prev) => [...prev.slice(-31), hudRef.current.fps]);
+        if (frameTimeSamplesRef.current.length > 0) {
+          setFpsHistoryMs([...frameTimeSamplesRef.current]);
+        }
+      }
+      if (titleScreenOpen) return;
+      pendingPlaySecondsRef.current += 1;
+      if (pendingPlaySecondsRef.current >= 15) {
+        flushCareer(true);
+      }
     }, 1000);
-    return () => window.clearInterval(id);
-  }, [pageVisible, hud.fps, hud.level, hud.speedKmh, hud.mapId, hud.characterId, rpgSave, showToast, titleScreenOpen]);
+    const onUnload = () => {
+      if (pendingPlaySecondsRef.current > 0) flushCareer(true);
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [pageVisible, showToast, titleScreenOpen]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -995,7 +1054,7 @@ function GameAppInner() {
         setOpenModal((m) => (m === 'skills' ? 'none' : 'skills'));
       } else if (e.code === 'KeyL') {
         setOpenModal((m) => (m === 'movement' ? 'none' : 'movement'));
-      } else if (e.code === 'KeyP' || e.code === 'F1') {
+      } else if (e.code === 'F1' || e.code === 'F2') {
         e.preventDefault();
         setHubInitialTab(e.code === 'F1' ? 'controls' : 'overview');
         setOpenModal((m) => (m === 'hub' ? 'none' : 'hub'));
@@ -1499,9 +1558,40 @@ function GameAppInner() {
               </div>
               <div className="flex items-center justify-between font-mono-tabular text-[#a99a7c]">
                 <span>ATK {formatCombatStat(hud.attackPower)} · Đại lục 7km</span>
-                <span className="text-emerald-300 font-bold">
+                <span
+                  className={`font-bold ${
+                    (hud.capacityFps ?? 285) >= 200
+                      ? 'text-emerald-300'
+                      : (hud.capacityFps ?? 285) >= 120
+                        ? 'text-amber-300'
+                        : 'text-rose-300'
+                  }`}
+                  title="Display FPS thực từ trình duyệt · Engine Cap FPS đo từ CPU+GL frame time · 1% Low thực tế"
+                >
                   {hud.fps} FPS · ~{hud.capacityFps ?? 285} cap ({hud.frameTimeMs ?? 3.5}ms)
                 </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5 font-mono-tabular text-[10px]">
+                <span className="text-[#9e8f72]">
+                  1% Low <span className="text-[#e8dcc0] font-semibold">{hud.low1PctFps ?? hud.fps}</span> · P99{' '}
+                  <span className="text-[#e8dcc0] font-semibold">{hud.frameP99Ms ?? hud.frameTimeMs ?? 3.5}ms</span>
+                  {turbo200Fps && (hud.turboRenderScale ?? 1) < 0.99
+                    ? ` · Scale ${Math.round((hud.turboRenderScale ?? 1) * 100)}%`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleTurbo200}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold transition-colors ${
+                    turbo200Fps
+                      ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'bg-[#1c1610] border-[#8a7243]/50 text-[#e8d5ab] hover:border-amber-400/60 hover:text-amber-200'
+                  }`}
+                  title="Bật chế độ Turbo 200 FPS: bỏ qua đa lớp EffectComposer/Bloom, bật bộ điều tốc động <5ms/frame, tối ưu bóng & nước, giữ nguyên toàn bộ cơ chế đánh/di chuyển"
+                >
+                  <Zap className={`w-2.5 h-2.5 ${turbo200Fps ? 'text-emerald-300' : 'text-amber-300'}`} />
+                  {turbo200Fps ? 'Turbo 200: BẬT' : 'Turbo 200'}
+                </button>
               </div>
             </div>
           </div>
@@ -2006,10 +2096,10 @@ function GameAppInner() {
                   setOpenModal((m) => (m === 'hub' ? 'none' : 'hub'));
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#c8a55b]/80 bg-[#2a2012]/95 hover:bg-[#3d2e18] text-xs font-bold text-[#f3d58a] transition-colors whitespace-nowrap"
-                title="Trung tâm Cổng Game, Online, BXH, Sao lưu & Cài đặt [P]"
+                title="Trung tâm Cổng Game, Online, BXH, Sao lưu & Cài đặt [F1/F2]"
               >
                 <Crown className="w-3.5 h-3.5 text-[#f3d58a]" />
-                <span>{webT.gameHubBtn} [P]</span>
+                <span>{webT.gameHubBtn} [F1]</span>
               </button>
               <button
                 onClick={() => openAuthModal(currentUser ? 'profile' : 'register')}
@@ -2078,6 +2168,14 @@ function GameAppInner() {
                 {isFullscreen ? <Minimize2 className="w-4 h-4 text-amber-300" /> : <Maximize2 className="w-4 h-4 text-[#f3d58a]" />}
               </button>
               <PWAInstallButton t={webT} compact />
+              <button
+                onClick={() => setReflexOpen(true)}
+                className="px-2.5 py-1.5 rounded-md border border-emerald-500/80 bg-[#122218]/95 hover:bg-[#1a3825] text-emerald-300 text-xs font-bold transition-colors flex items-center gap-1.5 shadow-lg shadow-emerald-950/40"
+                title="Minecraft-Reflex AntiLag & Frame Warp Setup"
+              >
+                <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Reflex</span>
+              </button>
             </div>
 
             {/* Compact Live Audio Director Readout */}
@@ -2105,20 +2203,24 @@ function GameAppInner() {
               </div>
             </button>
 
-            <PerformanceSparklineWidget
-              visible={webSettings.showPerfGraph}
-              fpsHistory={fpsHistory}
-              fps={hud.fps}
-              frameTimeMs={hud.frameTimeMs ?? 3.5}
-              drawCalls={hud.drawCalls}
-              triangles={hud.triangles}
-            />
+            {webSettings.showPerfGraph && (
+              <PerformanceSparklineWidget
+                visible
+                fpsHistory={fpsHistory}
+                fps={hud.fps}
+                frameTimeMs={hud.frameTimeMs ?? 3.5}
+                drawCalls={hud.drawCalls}
+                triangles={hud.triangles}
+              />
+            )}
 
-            <ActivityFeedPopover
-              open={activityFeedOpen}
-              entries={activityLog}
-              onClose={() => setActivityFeedOpen(false)}
-            />
+            {activityFeedOpen && (
+              <ActivityFeedPopover
+                open
+                entries={activityLog}
+                onClose={() => setActivityFeedOpen(false)}
+              />
+            )}
 
             {hud.cameraMode !== 'multistream' && webSettings.showMinimap && (
               <MinimapRadar
@@ -2887,17 +2989,20 @@ function GameAppInner() {
         onToast={showToast}
       />
 
-      <VirtualTouchOverlay
-        visible={
-          !dockCollapsed &&
-          !titleScreenOpen &&
-          openModal === 'none' &&
-          (webSettings.touchControlsMode === 'on' ||
-            (webSettings.touchControlsMode === 'auto' &&
-              ('ontouchstart' in window || navigator.maxTouchPoints > 0)))
-        }
-        engine={engineRef.current}
+      <MinecraftReflexOverlay
+        isOpen={reflexOpen}
+        onClose={() => setReflexOpen(false)}
       />
+
+      {!dockCollapsed &&
+        !titleScreenOpen &&
+        openModal === 'none' &&
+        (webSettings.touchControlsMode === 'on' ||
+          (webSettings.touchControlsMode === 'auto' &&
+            typeof window !== 'undefined' &&
+            Boolean(window.matchMedia?.('(pointer: coarse)').matches))) && (
+          <VirtualTouchOverlay visible engine={engineRef.current} />
+        )}
 
       <OfflineStatusBanner message={webT.offlineBanner} />
 
@@ -3020,205 +3125,215 @@ function GameAppInner() {
         </div>
       )}
 
-      <PortalTitleScreen
-        open={titleScreenOpen}
-        saveState={rpgSave}
-        career={career}
-        heroName={hud.characterName}
-        mapName={hud.mapName}
-        language={webSettings.language}
-        skipNextTime={webSettings.skipTitleScreen}
-        hasUnreadPatch={webSettings.lastSeenPatchVersion !== PATCH_NOTES[0]?.version}
-        currentUser={currentUser}
-        bootstrap={portalBootstrap}
-        t={webT}
-        onEnterGame={() => {
-          engineRef.current?.unlockAudio();
-          setTitleScreenOpen(false);
-        }}
-        onOpenQuickTour={() => {
-          engineRef.current?.unlockAudio();
-          setTitleScreenOpen(false);
-          setHubInitialTab('achievements');
-          setOpenModal('hub');
-        }}
-        onOpenPatchNotes={() => {
-          setTitleScreenOpen(false);
-          setHubInitialTab('news');
-          setOpenModal('hub');
-        }}
-        onOpenOnlinePortal={() => {
-          setTitleScreenOpen(false);
-          setHubInitialTab('portal_home');
-          setOpenModal('hub');
-        }}
-        onOpenAuth={(mode) => openAuthModal(mode)}
-        onToggleSkipNextTime={(val) => updateWebSettings({ skipTitleScreen: val })}
-        onToggleLanguage={(lng: WebLang) => updateWebSettings({ language: lng })}
-      />
+      {titleScreenOpen && (
+        <PortalTitleScreen
+          open
+          saveState={rpgSave}
+          career={career}
+          heroName={hud.characterName}
+          mapName={hud.mapName}
+          language={webSettings.language}
+          skipNextTime={webSettings.skipTitleScreen}
+          hasUnreadPatch={webSettings.lastSeenPatchVersion !== PATCH_NOTES[0]?.version}
+          currentUser={currentUser}
+          bootstrap={portalBootstrap}
+          t={webT}
+          onEnterGame={() => {
+            engineRef.current?.unlockAudio();
+            setTitleScreenOpen(false);
+          }}
+          onOpenQuickTour={() => {
+            engineRef.current?.unlockAudio();
+            setTitleScreenOpen(false);
+            setHubInitialTab('achievements');
+            setOpenModal('hub');
+          }}
+          onOpenPatchNotes={() => {
+            setTitleScreenOpen(false);
+            setHubInitialTab('news');
+            setOpenModal('hub');
+          }}
+          onOpenOnlinePortal={() => {
+            setTitleScreenOpen(false);
+            setHubInitialTab('portal_home');
+            setOpenModal('hub');
+          }}
+          onOpenAuth={(mode) => openAuthModal(mode)}
+          onToggleSkipNextTime={(val) => updateWebSettings({ skipTitleScreen: val })}
+          onToggleLanguage={(lng: WebLang) => updateWebSettings({ language: lng })}
+        />
+      )}
 
-      <WebGameHubModal
-        open={openModal === 'hub'}
-        initialTab={hubInitialTab}
-        onClose={() => setOpenModal('none')}
-        hud={hud}
-        saveState={rpgSave}
-        career={career}
-        hallOfFame={hallOfFame}
-        screenshots={screenshots}
-        settings={webSettings}
-        quality={quality}
-        isFullscreen={isFullscreen}
-        muted={muted}
-        currentUser={currentUser}
-        bootstrap={portalBootstrap}
-        t={webT}
-        fpsHistoryMs={fpsHistoryMs}
-        onUpdateSettings={updateWebSettings}
-        onApplyQualityPreset={(q) => {
-          setQuality(q);
-          engineRef.current?.setGraphicsQuality(q);
-          showToast(`Đã đổi mức đồ họa: ${q.toUpperCase()}`);
-        }}
-        onToggleMute={() => {
-          const next = !muted;
-          setMuted(next);
-          if (engineRef.current) {
-            engineRef.current.audio.muted = next;
-            engineRef.current.voice.setMuted(next);
-            if (!next) engineRef.current.unlockAudio();
-          }
-        }}
-        onOpenAuth={openAuthModal}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onRefreshBootstrap={() => void refreshPortalBootstrap()}
-        onUserUpdated={(user) => setCurrentUser(user)}
-        onCaptureScreenshot={handleCaptureScreenshot}
-        onDeleteScreenshot={(id) => {
-          setScreenshots((prev) => {
-            const next = prev.filter((s) => s.id !== id);
-            saveScreenshots(next);
-            return next;
-          });
-        }}
-        onRecordHallOfFame={() => {
-          const entry: HallOfFameEntry = {
-            id: `${Date.now()}`,
-            recordedAt: Date.now(),
-            heroName: hud.characterName,
-            level: rpgSave.level,
-            defeatedBosses: rpgSave.defeatedBossIds.length,
-            completedScenarios: rpgSave.completedScenarioIds.length,
-            mapName: hud.mapName,
-            highestSpeedKmh: Math.max(career.highestSpeedKmh, hud.speedKmh),
-            gold: rpgSave.gold,
-          };
-          setHallOfFame((prev) => {
-            const next = [entry, ...prev].sort((a, b) => b.level - a.level || b.defeatedBosses - a.defeatedBosses);
-            saveHallOfFame(next);
-            return next;
-          });
-          showToast('Đã ghi danh kỷ lục chiến binh vào Bảng Danh Vọng!');
-        }}
-        onImportSaveSuccess={(newSave) => {
-          setRpgSave(newSave);
-          engineRef.current?.switchCharacter(newSave.activeCharacterId);
-          engineRef.current?.setGraphicsQuality(newSave.settings.quality);
-          setQuality(newSave.settings.quality);
-        }}
-        onToggleFullscreen={() => void toggleFullscreen()}
-        onOpenTitleScreen={() => setTitleScreenOpen(true)}
-        onOpenGameDrawer={(drawer) => {
-          if (drawer === 'inspector' && engineRef.current) {
-            setSceneNodes(engineRef.current.getSceneSummary());
-          }
-          if (drawer === 'audio' && engineRef.current) {
-            engineRef.current.unlockAudio();
-            setAudioSettings(engineRef.current.getAudioSettings());
-          }
-          setOpenModal(drawer);
-        }}
-        onToggleOnboardingStep={(stepId) => {
-          const cur = webSettings.onboardingSteps;
-          const nextSteps = cur.includes(stepId) ? cur.filter((x) => x !== stepId) : [...cur, stepId];
-          updateWebSettings({
-            onboardingSteps: nextSteps,
-            onboardingDone: nextSteps.length >= 5,
-          });
-        }}
-        onToast={showToast}
-        getCanvas={() => engineRef.current?.getCanvasElement() ?? null}
-      />
+      {openModal === 'hub' && (
+        <WebGameHubModal
+          open
+          initialTab={hubInitialTab}
+          onClose={() => setOpenModal('none')}
+          hud={hud}
+          saveState={rpgSave}
+          career={career}
+          hallOfFame={hallOfFame}
+          screenshots={screenshots}
+          settings={webSettings}
+          quality={quality}
+          isFullscreen={isFullscreen}
+          muted={muted}
+          currentUser={currentUser}
+          bootstrap={portalBootstrap}
+          t={webT}
+          fpsHistoryMs={fpsHistoryMs}
+          onUpdateSettings={updateWebSettings}
+          onApplyQualityPreset={(q) => {
+            setQuality(q);
+            engineRef.current?.setGraphicsQuality(q);
+            showToast(`Đã đổi mức đồ họa: ${q.toUpperCase()}`);
+          }}
+          onToggleMute={() => {
+            const next = !muted;
+            setMuted(next);
+            if (engineRef.current) {
+              engineRef.current.audio.muted = next;
+              engineRef.current.voice.setMuted(next);
+              if (!next) engineRef.current.unlockAudio();
+            }
+          }}
+          onOpenAuth={openAuthModal}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onRefreshBootstrap={() => void refreshPortalBootstrap()}
+          onUserUpdated={(user) => setCurrentUser(user)}
+          onCaptureScreenshot={handleCaptureScreenshot}
+          onDeleteScreenshot={(id) => {
+            setScreenshots((prev) => {
+              const next = prev.filter((s) => s.id !== id);
+              saveScreenshots(next);
+              return next;
+            });
+          }}
+          onRecordHallOfFame={() => {
+            const entry: HallOfFameEntry = {
+              id: `${Date.now()}`,
+              recordedAt: Date.now(),
+              heroName: hud.characterName,
+              level: rpgSave.level,
+              defeatedBosses: rpgSave.defeatedBossIds.length,
+              completedScenarios: rpgSave.completedScenarioIds.length,
+              mapName: hud.mapName,
+              highestSpeedKmh: Math.max(career.highestSpeedKmh, hud.speedKmh),
+              gold: rpgSave.gold,
+            };
+            setHallOfFame((prev) => {
+              const next = [entry, ...prev].sort((a, b) => b.level - a.level || b.defeatedBosses - a.defeatedBosses);
+              saveHallOfFame(next);
+              return next;
+            });
+            showToast('Đã ghi danh kỷ lục chiến binh vào Bảng Danh Vọng!');
+          }}
+          onImportSaveSuccess={(newSave) => {
+            setRpgSave(newSave);
+            engineRef.current?.switchCharacter(newSave.activeCharacterId);
+            engineRef.current?.setGraphicsQuality(newSave.settings.quality);
+            setQuality(newSave.settings.quality);
+          }}
+          onToggleFullscreen={() => void toggleFullscreen()}
+          onOpenTitleScreen={() => setTitleScreenOpen(true)}
+          onOpenGameDrawer={(drawer) => {
+            if (drawer === 'inspector' && engineRef.current) {
+              setSceneNodes(engineRef.current.getSceneSummary());
+            }
+            if (drawer === 'audio' && engineRef.current) {
+              engineRef.current.unlockAudio();
+              setAudioSettings(engineRef.current.getAudioSettings());
+            }
+            setOpenModal(drawer);
+          }}
+          onToggleOnboardingStep={(stepId) => {
+            const cur = webSettings.onboardingSteps;
+            const nextSteps = cur.includes(stepId) ? cur.filter((x) => x !== stepId) : [...cur, stepId];
+            updateWebSettings({
+              onboardingSteps: nextSteps,
+              onboardingDone: nextSteps.length >= 5,
+            });
+          }}
+          onToast={showToast}
+          getCanvas={() => engineRef.current?.getCanvasElement() ?? null}
+        />
+      )}
 
-      <AuthRegistrationModal
-        open={authModalOpen}
-        initialMode={authModalMode}
-        currentUser={currentUser}
-        cloudSaveSlot={cloudSaveSlot}
-        rpgSave={rpgSave}
-        career={career}
-        streamerMode={webSettings.streamerMode}
-        initialReferralHandle={referralFromUrl}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthSuccess={(user, saveSlot) => {
-          setCurrentUser(user);
-          if (saveSlot) setCloudSaveSlot(saveSlot);
-          void refreshPortalBootstrap();
-        }}
-        onPullCloudSave={applyCloudSaveToClient}
-        onLogout={() => {
-          setMemorySessionToken(null);
-          setCurrentUser(null);
-          setCloudSaveSlot(null);
-          setAuthModalOpen(false);
-          showToast('Đã đăng xuất tài khoản.');
-        }}
-        onToast={showToast}
-      />
+      {authModalOpen && (
+        <AuthRegistrationModal
+          open
+          initialMode={authModalMode}
+          currentUser={currentUser}
+          cloudSaveSlot={cloudSaveSlot}
+          rpgSave={rpgSave}
+          career={career}
+          streamerMode={webSettings.streamerMode}
+          initialReferralHandle={referralFromUrl}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthSuccess={(user, saveSlot) => {
+            setCurrentUser(user);
+            if (saveSlot) setCloudSaveSlot(saveSlot);
+            void refreshPortalBootstrap();
+          }}
+          onPullCloudSave={applyCloudSaveToClient}
+          onLogout={() => {
+            setMemorySessionToken(null);
+            setCurrentUser(null);
+            setCloudSaveSlot(null);
+            setAuthModalOpen(false);
+            showToast('Đã đăng xuất tài khoản.');
+          }}
+          onToast={showToast}
+        />
+      )}
 
-      <CommandPaletteModal
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        onOpenHubTab={(tab) => {
-          setTitleScreenOpen(false);
-          setHubInitialTab(tab);
-          setOpenModal('hub');
-        }}
-        onOpenGameDrawer={(drawer) => {
-          setTitleScreenOpen(false);
-          if (drawer === 'inspector' && engineRef.current) {
-            setSceneNodes(engineRef.current.getSceneSummary());
-          }
-          if (drawer === 'audio' && engineRef.current) {
-            engineRef.current.unlockAudio();
-            setAudioSettings(engineRef.current.getAudioSettings());
-          }
-          setOpenModal(drawer);
-        }}
-        onOpenAuth={(mode) => openAuthModal(mode)}
-        onSelectHero={(heroId) => {
-          setTitleScreenOpen(false);
-          handleSelectCharacter(heroId);
-        }}
-        onSelectMap={(mapId) => {
-          setTitleScreenOpen(false);
-          handleSelectMap(mapId);
-        }}
-      />
+      {commandPaletteOpen && (
+        <CommandPaletteModal
+          open
+          onClose={() => setCommandPaletteOpen(false)}
+          onOpenHubTab={(tab) => {
+            setTitleScreenOpen(false);
+            setHubInitialTab(tab);
+            setOpenModal('hub');
+          }}
+          onOpenGameDrawer={(drawer) => {
+            setTitleScreenOpen(false);
+            if (drawer === 'inspector' && engineRef.current) {
+              setSceneNodes(engineRef.current.getSceneSummary());
+            }
+            if (drawer === 'audio' && engineRef.current) {
+              engineRef.current.unlockAudio();
+              setAudioSettings(engineRef.current.getAudioSettings());
+            }
+            setOpenModal(drawer);
+          }}
+          onOpenAuth={(mode) => openAuthModal(mode)}
+          onSelectHero={(heroId) => {
+            setTitleScreenOpen(false);
+            handleSelectCharacter(heroId);
+          }}
+          onSelectMap={(mapId) => {
+            setTitleScreenOpen(false);
+            handleSelectMap(mapId);
+          }}
+        />
+      )}
 
-      <PlayerDeepLinkProfileModal
-        profile={deepLinkProfile}
-        myPowerScore={
-          currentUser?.powerScore ??
-          rpgSave.level * 1200 +
-            rpgSave.defeatedBossIds.length * 450 +
-            rpgSave.completedScenarioIds.length * 180
-        }
-        currentUser={currentUser}
-        onClose={() => setDeepLinkProfile(null)}
-        onUserUpdated={(user) => setCurrentUser(user)}
-        onToast={showToast}
-      />
+      {deepLinkProfile && (
+        <PlayerDeepLinkProfileModal
+          profile={deepLinkProfile}
+          myPowerScore={
+            currentUser?.powerScore ??
+            rpgSave.level * 1200 +
+              rpgSave.defeatedBossIds.length * 450 +
+              rpgSave.completedScenarioIds.length * 180
+          }
+          currentUser={currentUser}
+          onClose={() => setDeepLinkProfile(null)}
+          onUserUpdated={(user) => setCurrentUser(user)}
+          onToast={showToast}
+        />
+      )}
     </div>
   );
 }

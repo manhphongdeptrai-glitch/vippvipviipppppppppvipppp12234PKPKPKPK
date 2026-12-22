@@ -333,7 +333,7 @@ export const PortalTitleScreen: React.FC<PortalTitleScreenProps> = ({
           <span aria-hidden="true">·</span>
           <span>[B] Auto-Battle</span>
           <span aria-hidden="true">·</span>
-          <span>[P] Hệ Thống</span>
+          <span>[F1] Hệ Thống</span>
         </div>
       </footer>
     </div>

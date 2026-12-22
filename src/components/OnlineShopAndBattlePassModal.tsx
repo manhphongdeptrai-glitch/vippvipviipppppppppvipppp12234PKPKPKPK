@@ -87,13 +87,12 @@ const Shop3DPreviewCanvas: React.FC<{ product: CatalogProductView | null }> = ({
       CHARACTER_DATABASE.find((c) => c.id === product?.previewCharacterId) || CHARACTER_DATABASE[0];
     const rig: HeroRig = createHeroRig(
       {
-        hairColor: charDef.hairColor,
         skinColor: charDef.skinColor,
         primaryColor: product?.previewOutfitColor || charDef.primaryColor,
         accentColor: product?.previewOutfitColor || charDef.accentColor,
-        armor: charDef.armorStyle,
-        helm: charDef.helmStyle,
-        boots: charDef.bootStyle,
+        armor: charDef.armor,
+        helm: charDef.helm,
+        boots: charDef.boots,
         capeEnabled: charDef.capeEnabled,
         weapon: (product?.previewWeaponStyle as typeof charDef.weapon) || charDef.weapon,
         auraColor: product?.previewOutfitColor || charDef.auraColor,

@@ -136,13 +136,12 @@ export class RemoteEntitiesRenderer {
       const def = CHARACTER_DATABASE.find((c) => c.id === p.characterId) || CHARACTER_DATABASE[0];
       const rig = createHeroRig(
         {
-          hairColor: def.hairColor,
           skinColor: def.skinColor,
           primaryColor: def.primaryColor,
           accentColor: def.accentColor,
-          armor: def.armorStyle,
-          helm: def.helmStyle,
-          boots: def.bootStyle,
+          armor: def.armor,
+          helm: def.helm,
+          boots: def.boots,
           capeEnabled: def.capeEnabled,
           weapon: def.weapon,
           auraColor: def.auraColor,
