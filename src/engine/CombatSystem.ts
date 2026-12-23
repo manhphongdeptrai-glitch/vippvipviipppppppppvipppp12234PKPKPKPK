@@ -217,6 +217,7 @@ export class CombatSystem {
   private readonly _dir = new THREE.Vector3();
   private readonly _impactVec = new THREE.Vector3();
   private readonly _hitZonePos = new THREE.Vector3();
+  private readonly _zeroKnockVec = new THREE.Vector3();
   private skillVfx: SkillVFXManager | null = null;
   private movementEngine: MovementEngine | null = null;
   private obstacleGrid: SpatialHashGrid<SolidObstacle> | null = null;
@@ -597,7 +598,7 @@ export class CombatSystem {
       f.movement.vy = Math.max(f.movement.vy, 6.2);
       f.movement.grounded = false;
     } else if (moveId === 'ultimate_movement_combo') {
-      f.movement.vy = Math.max(f.movement.vy, 11.5);
+      f.movement.vy = Math.max(f.movement.vy, 20.0);
       f.movement.grounded = false;
       f.invulnTimer = Math.max(f.invulnTimer, 0.55);
       this.vfx.spawnAfterimage(f.pos.x, f.pos.y, f.pos.z, f.yaw, 0xfacc15);
@@ -671,47 +672,53 @@ export class CombatSystem {
         : f.pos.y + 1.45;
     const col = wp.trailColorHex || move.colorHex;
 
-    // 1. Visual Slash / Sparks / Shockwaves synced at exact weapon swing apex
+    // 1. Visual Slash / Sparks / Shockwaves synced with +50% weapon tip reach (avoids mid-frame matrix hierarchy walks per hit)
+    const tipArcRadius = wp.reachMeters + 0.65;
+    const arcAngles = [0.22, -1.28, 1.28, 0.72, -0.78, Math.PI * 0.48];
+    const variedTilt =
+      customTilt ?? arcAngles[(f.combatMoveComboStep + f.combatMoveMultiHitCount + (f.charDef.index % 3)) % arcAngles.length];
+
     if (
       move.id === 'spin_attack' ||
       move.id === 'multi_dir_attack' ||
       move.id === 'ultimate_movement_combo'
     ) {
-      this.vfx.spawnSlashArc(f.pos.x, f.pos.y + 0.2, f.pos.z, f.yaw, 0.12, col, wp.trailWidth * 1.15, reach * 1.18, 18, 0.42);
-      this.vfx.spawnSlashArc(f.pos.x, f.pos.y + 0.45, f.pos.z, f.yaw + Math.PI, -0.18, 0xffffff, wp.trailWidth * 0.85, reach, 20, 0.36);
-      this.vfx.spawnShockwave(f.pos.x, f.pos.y, f.pos.z, col, 0.5, reach * 1.25, 0.38);
+      this.vfx.spawnSlashArc(f.pos.x, f.pos.y + 0.35, f.pos.z, f.yaw, 0.14, col, wp.trailWidth * 1.22, Math.max(reach, tipArcRadius) * 1.08, 22, 0.44);
+      this.vfx.spawnSlashArc(f.pos.x, f.pos.y + 0.55, f.pos.z, f.yaw + Math.PI, -0.26, 0xffffff, wp.trailWidth * 0.92, tipArcRadius, 22, 0.38);
+      this.vfx.spawnShockwave(f.pos.x, f.pos.y, f.pos.z, col, 0.5, reach * 1.2, 0.38);
     } else if (move.id === 'overhead_flurry_5') {
-      const tilt = customTilt ?? ((f.combatMoveMultiHitCount % 2 === 0 ? 1 : -1) * 0.16);
+      const tilt = customTilt ?? (f.combatMoveMultiHitCount % 2 === 0 ? 1.48 : -1.48) + (f.combatMoveMultiHitCount - 2) * 0.12;
       this.vfx.spawnSlashArc(
         f.pos.x,
-        f.pos.y + 0.55,
-        f.pos.z,
-        f.yaw,
-        tilt + Math.PI * 0.45,
-        col,
-        wp.trailWidth * 1.15,
-        Math.max(3.6, wp.reachMeters * 1.22),
-        14,
-        0.24,
-      );
-      this.vfx.spawnShockwave(hitCenterX, hitCenterY + 0.15, hitCenterZ, 0xef4444, 0.35, 3.2, 0.24);
-    } else if (move.id === 'dual_side_sweep' || f.combatMoveAnim === 'sweep_right' || f.combatMoveAnim === 'sweep_left') {
-      const tilt = customTilt ?? (f.combatMoveAnim === 'sweep_left' ? -1.32 : 1.32);
-      this.vfx.spawnSlashArc(
-        f.pos.x,
-        f.pos.y + 0.35,
+        f.pos.y + 0.65,
         f.pos.z,
         f.yaw,
         tilt,
         col,
-        wp.trailWidth * 1.25,
-        Math.max(4.0, wp.reachMeters * 1.35),
+        wp.trailWidth * 1.22,
+        tipArcRadius * 1.06,
         18,
-        0.34,
+        0.28,
+      );
+      this.vfx.spawnShockwave(hitCenterX, hitCenterY + 0.15, hitCenterZ, 0xef4444, 0.35, 3.6, 0.24);
+    } else if (move.id === 'dual_side_sweep' || f.combatMoveAnim === 'sweep_right' || f.combatMoveAnim === 'sweep_left') {
+      const tilt = customTilt ?? (f.combatMoveAnim === 'sweep_left' ? -1.42 : 1.42);
+      this.vfx.spawnSlashArc(
+        f.pos.x,
+        f.pos.y + 0.45,
+        f.pos.z,
+        f.yaw,
+        tilt,
+        col,
+        wp.trailWidth * 1.3,
+        tipArcRadius * 1.1,
+        22,
+        0.38,
       );
     } else if (move.id === 'dive_attack' || move.id === 'ground_slam' || move.id === 'head_stomp') {
       const gy = move.id === 'head_stomp' ? f.pos.y : this.terrain.getHeightAt(hitCenterX, hitCenterZ);
       this.vfx.spawnShockwave(hitCenterX, gy, hitCenterZ, col, 0.5, reach * 1.2, 0.48);
+      this.vfx.spawnSlashArc(f.pos.x, f.pos.y + 0.65, f.pos.z, f.yaw, Math.PI * 0.46, col, wp.trailWidth * 1.28, tipArcRadius * 1.06, 20, 0.36);
       if (move.id !== 'head_stomp') {
         this.vfx.spawnGroundCrack(hitCenterX, gy, hitCenterZ, reach * 0.85, move.id === 'dive_attack');
       } else {
@@ -720,18 +727,17 @@ export class CombatSystem {
       this.vfx.spawnDebrisDust(hitCenterX, gy, hitCenterZ, reach * 0.7, 10);
       if (f.isPlayer) this.callbacks.onShake(0.32, 0.25);
     } else {
-      const tilt = customTilt ?? (f.combatMoveComboStep % 2 === 0 ? -1 : 1) * 0.58;
       this.vfx.spawnSlashArc(
         f.pos.x,
-        f.pos.y + 0.2,
+        f.pos.y + 0.42,
         f.pos.z,
         f.yaw,
-        tilt,
+        variedTilt,
         col,
-        wp.trailWidth,
-        Math.max(3.4, wp.reachMeters * 1.2),
-        16,
-        0.32,
+        wp.trailWidth * 1.12,
+        tipArcRadius * 1.04,
+        20,
+        0.35,
       );
     }
 
@@ -941,12 +947,12 @@ export class CombatSystem {
       this.callbacks.onWeaponAudio?.(caster, 'light_attack', caster.pos, { comboStep: 1 });
     } else if (anim === 'flyDive' || skill.effect === 'airborne') {
       caster.animState = 'fly';
-      caster.movement.vy = Math.max(caster.movement.vy, 18.5);
+      caster.movement.vy = Math.max(caster.movement.vy, 32.0);
       caster.movement.grounded = false;
       caster.movement.wasAirborne = true;
       caster.velY = caster.movement.vy;
       caster.grounded = false;
-      caster.flyTimer = 0.42;
+      caster.flyTimer = 0.28;
       caster.divePending = true;
       caster.ragdoll.wasLaunched = false;
       this.callbacks.onPlaySfx('fly', caster.pos);
@@ -1640,11 +1646,11 @@ export class CombatSystem {
 
     if (f.flyTimer > 0) {
       f.flyTimer -= dt;
-      f.movement.vy = Math.max(f.movement.vy, 11.5);
+      f.movement.vy = Math.max(f.movement.vy, 20.0);
       if (f.flyTimer <= 0 && f.divePending) {
         f.animState = 'dive';
         f.animTimer = 0;
-        f.movement.vy = -34;
+        f.movement.vy = -48;
         f.movement.meteorPhase = 'dive';
         f.movement.meteorImpactRadius = 6.8;
         f.movement.meteorDamageMult = 0.85;
@@ -1855,15 +1861,19 @@ export class CombatSystem {
       }
     }
 
-    // Hero-vs-Hero hits stay 0-knockback, while heavy Boss hits physically launch Heroes 8-20m WITHOUT silence lockout!
-    // NOTE: MovementEngine already integrates externalKnockVel (f.vel) every frame, so only integrate directly when solver is absent.
-    if (f.knockSlideTimer > 0) {
-      if (!this.movementEngine) {
-        f.pos.x += f.vel.x * dt;
-        f.pos.z += f.vel.z * dt;
+    // Heavy-hit knockback carry (21-27m snappy 0.48s flight, zero stun lock):
+    // Integrate f.vel ONCE here with exp(-2.6*dt) drag and pass zero to MovementEngine
+    // so MovementEngine's exp(-8.5*dt) never double-decays or cancels the knockback arc.
+    const isKnockFlying = f.knockSlideTimer > 0 && (f.vel.x * f.vel.x + f.vel.z * f.vel.z > 0.25);
+    if (isKnockFlying) {
+      f.pos.x += f.vel.x * dt;
+      f.pos.z += f.vel.z * dt;
+      f.vel.multiplyScalar(Math.exp(-2.6 * dt));
+      if (f.vel.lengthSq() < 0.25) {
+        f.vel.set(0, 0, 0);
+        f.knockSlideTimer = 0;
       }
-      f.vel.multiplyScalar(Math.exp(-2.8 * dt));
-    } else if (ENGINE_TUNING_100.heroesImmuneToHitPhysics) {
+    } else if (f.knockSlideTimer <= 0 && ENGINE_TUNING_100.heroesImmuneToHitPhysics) {
       f.vel.set(0, 0, 0);
       f.hitStunTimer = 0;
       f.stunTimer = 0;
@@ -1882,10 +1892,11 @@ export class CombatSystem {
         f.movement.superSpeedTimer > 0 ||
         f.movement.godModeTimer > 0 ||
         f.movement.speedHoriz > 20 ||
-        f.combatMove)
+        f.combatMove ||
+        (isKnockFlying && f.isPlayer))
     ) {
-      f.afterimageTimer = f.movement.speedHoriz > 26 ? 0.055 : 0.085;
-      const ghostCol = f.pendingSkill?.colorHex || f.combatMove?.colorHex || f.movement.profile.accentColorHex;
+      f.afterimageTimer = f.movement.speedHoriz > 26 ? 0.065 : 0.095;
+      const ghostCol = f.pendingSkill?.colorHex || f.combatMove?.colorHex || (isKnockFlying ? 0xf59e0b : f.movement.profile.accentColorHex);
       this.vfx.spawnAfterimage(f.pos.x, f.pos.y, f.pos.z, f.yaw, ghostCol);
     }
 
@@ -1895,16 +1906,19 @@ export class CombatSystem {
     let effectiveSpeedNorm = moveSpeedNorm;
     let solvedTerrainY: number | null = null;
     if (solver) {
+      // Let player keep 100% manual control; only mute AI counter-steering while flying back from a heavy knockback hit
+      const effectiveMoveInput =
+        !f.isPlayer && isKnockFlying && f.knockSlideTimer > 0.14 ? this._defaultMoveInput : moveInput || this._defaultMoveInput;
       const mRes = solver.stepFighterMovementPhysics(
         f.movement,
         f.pos,
         this._yawRef,
-        moveInput || this._defaultMoveInput,
+        effectiveMoveInput,
         dt,
         elapsed,
         arenaRadius,
         obstacles,
-        f.vel,
+        isKnockFlying ? this._zeroKnockVec : f.vel,
         {
           dead: f.dead,
           stunned: f.stunTimer > 0,
@@ -1931,11 +1945,12 @@ export class CombatSystem {
         f.aerialComboStep = 0;
       }
 
-      // Only hard overrides (death, stun, dodge roll, defensive block) suppress locomotion legs!
+      // Only hard overrides (death, stun, dodge roll, defensive block, active knockback flight) suppress locomotion legs!
       // All weapon swings & skills run on the Upper-Body Layer while legs keep running/jumping/flying!
       const lockFullBodyAnim =
         f.dead ||
         f.stunTimer > 0 ||
+        (isKnockFlying && f.knockSlideTimer > 0.15) ||
         f.animState === 'dodge' ||
         f.animState === 'roll' ||
         f.animState === 'block' ||
@@ -1953,6 +1968,8 @@ export class CombatSystem {
           f.animTimer = 0;
         }
         f.animState = mRes.animState;
+      } else if (isKnockFlying && !f.dead && f.knockSlideTimer > 0.15) {
+        f.animState = 'knockback';
       }
       effectiveSpeedNorm = Math.max(moveSpeedNorm, mRes.moveNorm);
     }

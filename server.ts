@@ -1143,6 +1143,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: process.env.DISABLE_HMR !== 'true',
         ws: process.env.DISABLE_HMR !== 'true' ? {} : false,
         watch: process.env.DISABLE_HMR === 'true' ? null : {},
