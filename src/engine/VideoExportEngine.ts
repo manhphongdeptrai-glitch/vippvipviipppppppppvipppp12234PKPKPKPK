@@ -15,6 +15,11 @@ import type { RecordedBankSample } from './AudioAssetBank';
 import { AudioSettings } from './AudioTypes';
 import { computeSkillAudioFingerprint, SkillAudioContextHint } from './SkillAudioEngine';
 import {
+  computeRacingAirCutoffHz,
+  computeRacingDistanceGain,
+  computeRacingStereoPan,
+} from './SpatialAudioEngine';
+import {
   DecodedTtsSegment,
   DEFAULT_OFFLINE_TTS_CONFIG,
   DEFAULT_TTS_SCRIPT,
@@ -91,7 +96,9 @@ export interface OfflineAudioCue {
     | 'jump'
     | 'kill'
     | 'roar'
-    | 'footstep';
+    | 'footstep'
+    | 'flight'
+    | 'dash';
   intensity: number;
   worldPos?: { x: number; y: number; z: number };
 }
@@ -109,7 +116,10 @@ export interface OfflineTelemetryFrame {
   bossDistance: number;
   playerPos: { x: number; y: number; z: number };
   camPos: { x: number; y: number; z: number };
+  camDir?: { x: number; y: number; z: number };
+  camUp?: { x: number; y: number; z: number };
   camRight: { x: number; z: number };
+  cameraMode?: string;
   activeSkill: string;
 }
 
@@ -1569,6 +1579,20 @@ export class VideoExportEngine {
     const settings = director.getSettings();
     const windowEndSec = windowStartSec + windowDurSec;
 
+    // Ensure arrays are chronologically ordered so binary-search windowing never drops out-of-order events
+    const ensureSorted = <T extends { timeSec: number }>(arr: T[]): T[] => {
+      for (let i = 1; i < arr.length; i++) {
+        if (arr[i].timeSec < arr[i - 1].timeSec) {
+          return arr.slice().sort((a, b) => a.timeSec - b.timeSec);
+        }
+      }
+      return arr;
+    };
+    const cuesSorted = ensureSorted(cues);
+    const dirSorted = ensureSorted(directorEvents);
+    const bankSorted = ensureSorted(bankSamples);
+    const telSorted = ensureSorted(telemetry);
+
     // Clean two-stage mastering chain (glue compressor + brickwall limiter)
     const limiter = offlineCtx.createDynamicsCompressor();
     limiter.threshold.setValueAtTime(-2.5, 0);
@@ -1586,20 +1610,21 @@ export class VideoExportEngine {
     compressor.release.setValueAtTime(0.18, 0);
     compressor.connect(limiter);
 
+    // Match live AudioMixer mastering & bus balance evenly
     const master = offlineCtx.createGain();
-    master.gain.value = Math.min(0.68, Math.max(0.32, settings.masterVolume * 0.68));
+    master.gain.value = Math.min(0.68, Math.max(0.32, settings.masterVolume * 0.62));
     master.connect(compressor);
 
     const musicBus = offlineCtx.createGain();
-    musicBus.gain.setValueAtTime(0.84, 0);
+    musicBus.gain.setValueAtTime(0.68, 0);
     musicBus.connect(master);
 
     const sfxBus = offlineCtx.createGain();
-    sfxBus.gain.setValueAtTime(0.92, 0);
+    sfxBus.gain.setValueAtTime(0.95, 0);
     sfxBus.connect(master);
 
     const envBus = offlineCtx.createGain();
-    envBus.gain.setValueAtTime(0.72, 0);
+    envBus.gain.setValueAtTime(0.84, 0);
     envBus.connect(master);
 
     // Studio broadcast vocal chain on voiceBus
@@ -1646,52 +1671,97 @@ export class VideoExportEngine {
     }
 
     const sampleTelemetryAt = (absSec: number): OfflineTelemetryFrame | null => {
-      if (telemetry.length === 0) return null;
-      const approxIdx = Math.max(
-        0,
-        Math.min(telemetry.length - 1, Math.round((absSec / Math.max(0.01, totalDurationSec)) * (telemetry.length - 1))),
-      );
-      return telemetry[approxIdx];
+      if (telSorted.length === 0) return null;
+      const idx = lowerBoundTime(telSorted, absSec);
+      if (idx <= 0) return telSorted[0];
+      if (idx >= telSorted.length) return telSorted[telSorted.length - 1];
+      const prev = telSorted[idx - 1];
+      const next = telSorted[idx];
+      return Math.abs(next.timeSec - absSec) < Math.abs(absSec - prev.timeSec) ? next : prev;
     };
 
-    // Pre-allocate 5 shared spatial panner lanes (-0.75, -0.35, 0, +0.35, +0.75) instead of per-event panners
-    const panValues = [-0.75, -0.35, 0, 0.35, 0.75];
-    const panLanes: AudioNode[] = panValues.map((pv) => {
-      if (pv !== 0 && typeof offlineCtx.createStereoPanner === 'function') {
-        const p = offlineCtx.createStereoPanner();
-        p.pan.setValueAtTime(pv, 0);
-        p.connect(sfxBus);
-        return p;
-      }
-      return sfxBus;
+    // Pre-allocate 9 stereo pan × 4 air-absorption lowpass lanes (36 nodes) matching live racing-game 3D acoustics
+    const panValues = [-1.0, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1.0];
+    const cutoffValues = [7500, 3600, 1500, 480];
+    const spatialLaneMatrix: AudioNode[][] = cutoffValues.map((cutoffHz) => {
+      const lp = offlineCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(cutoffHz, 0);
+      lp.Q.setValueAtTime(0.65, 0);
+      lp.connect(sfxBus);
+      return panValues.map((pv) => {
+        if (pv !== 0 && typeof offlineCtx.createStereoPanner === 'function') {
+          const p = offlineCtx.createStereoPanner();
+          p.pan.setValueAtTime(pv, 0);
+          p.connect(lp);
+          return p;
+        }
+        return lp;
+      });
     });
+
+    const isCameraCutAt = (absSec: number): boolean => {
+      if (telSorted.length < 2) return false;
+      const idx = lowerBoundTime(telSorted, absSec);
+      if (idx <= 0 || idx >= telSorted.length) return false;
+      const prev = telSorted[idx - 1];
+      const cur = telSorted[idx];
+      if (prev.cameraMode && cur.cameraMode && prev.cameraMode !== cur.cameraMode) return true;
+      const jump = Math.hypot(
+        cur.camPos.x - prev.camPos.x,
+        cur.camPos.y - prev.camPos.y,
+        cur.camPos.z - prev.camPos.z,
+      );
+      return jump > 14;
+    };
 
     const makeSpatialTarget = (
       absSec: number,
       worldPos?: { x: number; y: number; z: number },
       bus: AudioNode = sfxBus,
-    ): { node: AudioNode; gainScale: number } => {
+    ): { node: AudioNode; gainScale: number; cameraCut: boolean } => {
       const tel = sampleTelemetryAt(absSec);
-      if (!tel || !worldPos) return { node: bus, gainScale: 1.0 };
+      const cameraCut = isCameraCutAt(absSec);
+      if (!tel || !worldPos) return { node: bus, gainScale: 1.0, cameraCut };
       const dx = worldPos.x - tel.camPos.x;
       const dy = worldPos.y - tel.camPos.y;
       const dz = worldPos.z - tel.camPos.z;
       const dist = Math.hypot(dx, dy, dz);
-      const gainScale = Math.max(0.28, Math.min(1.0, 1 - Math.max(0, dist - 8) / 105));
+      // Racing-game Inverse Distance Law: 1 / (1 + (distance / 22) * 1.35)
+      const gainScale = Math.max(0.08, Math.min(1.0, computeRacingDistanceGain(dist)));
       if (bus === sfxBus && dist > 0.25) {
-        const horiz = Math.hypot(dx, dz) || 1;
-        const panVal = Math.max(-0.92, Math.min(0.92, (dx / horiz) * tel.camRight.x + (dz / horiz) * tel.camRight.z));
-        const bucketIdx = Math.max(0, Math.min(4, Math.round((panVal + 0.92) / 0.46)));
-        return { node: panLanes[bucketIdx], gainScale };
+        let panVal: number;
+        if (tel.camDir && tel.camUp) {
+          panVal = computeRacingStereoPan(tel.camPos, tel.camDir, tel.camUp, worldPos);
+        } else {
+          const horiz = Math.hypot(dx, dz) || 1;
+          panVal = Math.max(-1, Math.min(1, (dx / horiz) * tel.camRight.x + (dz / horiz) * tel.camRight.z));
+        }
+        const panIdx = Math.max(0, Math.min(8, Math.round((panVal + 1) * 4)));
+        const cutoffHz = computeRacingAirCutoffHz(dist, 7500, 400, 0);
+        const cutoffIdx =
+          cutoffHz >= 5200 ? 0 : cutoffHz >= 2400 ? 1 : cutoffHz >= 900 ? 2 : 3;
+        return { node: spatialLaneMatrix[cutoffIdx][panIdx], gainScale, cameraCut };
       }
-      return { node: bus, gainScale };
+      return { node: bus, gainScale, cameraCut };
     };
 
     const bank = director.mixer.assetBank;
-    const getSample = (cat: string, idx: number): AudioBuffer | null => {
-      const list = bank.getByCategory(cat);
-      if (!list || list.length === 0) return null;
-      return bank.getCachedBuffer(list[idx % list.length].id);
+    const getSample = (cat: string, idx: number, subCategory?: string): AudioBuffer | null => {
+      const list = subCategory ? bank.getBySubCategory(cat, subCategory) : bank.getByCategory(cat);
+      if (list && list.length > 0) {
+        const cached = list.filter((a) => bank.getCachedBuffer(a.id) !== null);
+        if (cached.length > 0) {
+          return bank.getCachedBuffer(cached[idx % cached.length].id);
+        }
+      }
+      const fallback = bank.getByCategory(cat);
+      if (!fallback || fallback.length === 0) return null;
+      const cachedFallback = fallback.filter((a) => bank.getCachedBuffer(a.id) !== null);
+      if (cachedFallback.length > 0) {
+        return bank.getCachedBuffer(cachedFallback[idx % cachedFallback.length].id);
+      }
+      return bank.getCachedBuffer(fallback[idx % fallback.length].id);
     };
 
     const ELEMENT_AUDIO_PROFILE: Record<string, { baseHz: number; topHz: number; filterHz: number; wave: OscillatorType }> = {
@@ -1734,16 +1804,16 @@ export class VideoExportEngine {
         osc.stop(windowDurSec);
       }
 
-      // Dynamic wind / flight / aerial-flip rush bed driven by telemetry
+      // Subtle low-end wind rumble bed (hiss removed to match EnvironmentAudioEngine)
       const windSrc = offlineCtx.createBufferSource();
       windSrc.buffer = noiseBuf;
       windSrc.loop = true;
       const windBp = offlineCtx.createBiquadFilter();
-      windBp.type = 'bandpass';
-      windBp.frequency.setValueAtTime(320, 0);
-      windBp.Q.setValueAtTime(0.85, 0);
+      windBp.type = 'lowpass';
+      windBp.frequency.setValueAtTime(280, 0);
+      windBp.Q.setValueAtTime(0.6, 0);
       const windGain = offlineCtx.createGain();
-      windGain.gain.setValueAtTime(0.024, 0);
+      windGain.gain.setValueAtTime(0.012, 0);
       windSrc.connect(windBp).connect(windGain).connect(envBus);
       windSrc.start(0);
       windSrc.stop(windowDurSec);
@@ -1764,20 +1834,20 @@ export class VideoExportEngine {
         wSrc.stop(windowDurSec);
       }
 
-      const telStart = lowerBoundTime(telemetry, windowStartSec);
-      const telEnd = lowerBoundTime(telemetry, windowEndSec);
+      const telStart = lowerBoundTime(telSorted, windowStartSec);
+      const telEnd = lowerBoundTime(telSorted, windowEndSec);
       const telSpan = Math.max(0, telEnd - telStart);
       if (telSpan > 1) {
-        const step = Math.max(1, Math.floor(telSpan / Math.min(180, telSpan)));
+        const step = Math.max(1, Math.floor(telSpan / Math.min(240, telSpan)));
         for (let i = telStart; i < telEnd; i += step) {
-          const tf = telemetry[i];
+          const tf = telSorted[i];
           const t = Math.max(0, Math.min(windowDurSec - 0.01, tf.timeSec - windowStartSec));
-          const speedNorm = Math.min(1, tf.speedHoriz / 38);
-          const airBoost = tf.isFlipping ? 0.16 : tf.isFlying ? 0.1 : tf.isAirborne ? 0.06 : 0;
+          const speedNorm = Math.min(1, tf.speedHoriz / 34);
+          const airBoost = tf.isFlipping ? 0.016 : tf.isFlying ? 0.012 : tf.isAirborne ? 0.006 : 0;
           const intensity = Math.min(1, tf.nearbyEnemies / 12 + (tf.bossActive ? 0.45 : 0));
           padFilter.frequency.linearRampToValueAtTime(320 + intensity * 520, t);
-          windBp.frequency.linearRampToValueAtTime(280 + speedNorm * 950 + (tf.isFlipping ? 480 : 0), t);
-          windGain.gain.linearRampToValueAtTime(0.018 + speedNorm * 0.095 + airBoost, t);
+          windBp.frequency.linearRampToValueAtTime(Math.min(820, 260 + speedNorm * 420 + (tf.isFlipping ? 120 : tf.isFlying ? 80 : 0)), t);
+          windGain.gain.linearRampToValueAtTime(Math.min(0.038, 0.01 + speedNorm * 0.018 + airBoost), t);
         }
       }
 
@@ -1792,13 +1862,13 @@ export class VideoExportEngine {
           continue;
         }
         const tel = sampleTelemetryAt(tAbs);
-        const bossBoost = tel?.bossActive ? 1.15 : 0.92;
+        const bossBoost = tel?.bossActive ? 1.12 : 0.9;
         const kickBuf = getSample('KICK', beatIdx);
         if (kickBuf) {
           const ks = offlineCtx.createBufferSource();
           ks.buffer = kickBuf;
           const kg = offlineCtx.createGain();
-          kg.gain.setValueAtTime(0.42 * bossBoost, t);
+          kg.gain.setValueAtTime(0.32 * bossBoost, t);
           ks.connect(kg).connect(musicLevel);
           ks.start(t);
           if (kickBuf.duration > 0.45) ks.stop(Math.min(windowDurSec, t + 0.45));
@@ -1809,11 +1879,11 @@ export class VideoExportEngine {
           kOsc.frequency.setValueAtTime(132, t);
           kOsc.frequency.exponentialRampToValueAtTime(38, t + 0.14);
           kGain.gain.setValueAtTime(0.0001, t);
-          kGain.gain.linearRampToValueAtTime(0.72 * bossBoost, t + 0.005);
-          kGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+          kGain.gain.linearRampToValueAtTime(0.46 * bossBoost, t + 0.005);
+          kGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
           kOsc.connect(kGain).connect(musicLevel);
           kOsc.start(t);
-          kOsc.stop(Math.min(windowDurSec, t + 0.28));
+          kOsc.stop(Math.min(windowDurSec, t + 0.26));
         }
 
         const bt = t + beatSec * 0.5;
@@ -1824,11 +1894,11 @@ export class VideoExportEngine {
           bOsc.type = 'sawtooth';
           bOsc.frequency.setValueAtTime(bassNotes[Math.floor(beatIdx / 2) % bassNotes.length], bt);
           bFilter.type = 'lowpass';
-          bFilter.frequency.setValueAtTime(tel?.bossActive ? 540 : 420, bt);
+          bFilter.frequency.setValueAtTime(tel?.bossActive ? 500 : 380, bt);
           bFilter.frequency.exponentialRampToValueAtTime(105, bt + 0.2);
           bGain.gain.setValueAtTime(0.0001, bt);
-          bGain.gain.linearRampToValueAtTime(0.38 * bossBoost, bt + 0.012);
-          bGain.gain.exponentialRampToValueAtTime(0.0001, bt + 0.23);
+          bGain.gain.linearRampToValueAtTime(0.24 * bossBoost, bt + 0.012);
+          bGain.gain.exponentialRampToValueAtTime(0.0001, bt + 0.22);
           bOsc.connect(bFilter).connect(bGain).connect(musicLevel);
           bOsc.start(bt);
           bOsc.stop(Math.min(windowDurSec, bt + 0.24));
@@ -1868,16 +1938,29 @@ export class VideoExportEngine {
       const sfxLevel =
         audioMode === 'voice_commentator_only'
           ? 0.36
-          : Math.max(0.4, settings.sfxVolume * settings.combatVolume);
+          : Math.max(0.48, Math.min(0.95, settings.sfxVolume * 0.55 + settings.combatVolume * 0.45));
 
       // 2A. Exact real decoded /AUDIO/ samples triggered by the game during stepping inside this window
-      const bankStartIdx = lowerBoundTime(bankSamples, windowStartSec);
-      const bankEndIdx = lowerBoundTime(bankSamples, windowEndSec - 0.015);
-      const maxWindowBank = Math.max(650, Math.round(windowDurSec * 24));
+      const bankStartIdx = lowerBoundTime(bankSorted, windowStartSec);
+      const bankEndIdx = lowerBoundTime(bankSorted, windowEndSec - 0.015);
+      const bankSpan = Math.max(0, bankEndIdx - bankStartIdx);
+      const maxWindowBank = Math.max(1200, Math.round(windowDurSec * 48));
+      const bankStride = bankSpan > maxWindowBank ? Math.ceil(bankSpan / maxWindowBank) : 1;
       const lastBankByAsset = new Map<string, number>();
       let scheduledBank = 0;
-      for (let i = bankStartIdx; i < bankEndIdx && scheduledBank < maxWindowBank; i++) {
-        const s = bankSamples[i];
+      for (let i = bankStartIdx; i < bankEndIdx; i++) {
+        const s = bankSorted[i];
+        const isPrioritySample =
+          s.assetId.startsWith('flight_') ||
+          s.assetId.startsWith('wing_') ||
+          s.assetId.startsWith('dash_') ||
+          s.assetId.startsWith('jump_') ||
+          s.assetId.startsWith('land_') ||
+          s.assetId.startsWith('move_') ||
+          s.assetId.startsWith('boss_') ||
+          s.assetId.startsWith('cine_');
+        if (!isPrioritySample && bankStride > 1 && (i - bankStartIdx) % bankStride !== 0) continue;
+        if (!isPrioritySample && scheduledBank >= maxWindowBank) continue;
         const t0 = s.timeSec - windowStartSec;
         if (t0 < 0 || t0 >= windowDurSec - 0.015) continue;
         const prevT = lastBankByAsset.get(s.assetId) ?? -1;
@@ -1890,7 +1973,7 @@ export class VideoExportEngine {
         src.buffer = buf;
         src.playbackRate.setValueAtTime(Math.max(0.4, Math.min(2.2, s.rate || 1.0)), t0);
         const g = offlineCtx.createGain();
-        g.gain.setValueAtTime(Math.max(0.01, Math.min(0.85, s.gain * sfxLevel)), t0);
+        g.gain.setValueAtTime(Math.max(0.01, Math.min(0.92, s.gain * sfxLevel * (isPrioritySample ? 1.15 : 1.0))), t0);
         if (s.filterCutoffHz) {
           const fl = offlineCtx.createBiquadFilter();
           fl.type = s.filterType ?? 'lowpass';
@@ -1907,27 +1990,77 @@ export class VideoExportEngine {
 
       // O(1) time-bucket set so generic cues never double-stack identical hits
       const coveredHitBuckets = new Set<number>();
+      const coveredMoveBuckets = new Set<number>();
       const lastDomainTime = new Map<string, number>();
 
       // 2B. All 6 AudioDirector Domains (weapon, movement, boss, legion, ui, skill)
-      const dirStartIdx = lowerBoundTime(directorEvents, windowStartSec);
-      const dirEndIdx = lowerBoundTime(directorEvents, windowEndSec - 0.015);
-      const maxWindowDir = Math.max(1200, Math.round(windowDurSec * 42));
+      // Preserve ALL priority movement/boss/ui/skill events and evenly decimate excess background events (never cut the tail!)
+      const dirStartIdx = lowerBoundTime(dirSorted, windowStartSec);
+      const dirEndIdx = lowerBoundTime(dirSorted, windowEndSec - 0.015);
+      const dirSpan = Math.max(0, dirEndIdx - dirStartIdx);
+      const maxWindowDir = Math.max(2400, Math.round(windowDurSec * 90));
+      const dirStride = dirSpan > maxWindowDir ? Math.ceil(dirSpan / maxWindowDir) : 1;
       let scheduledDir = 0;
-      for (let i = dirStartIdx; i < dirEndIdx && scheduledDir < maxWindowDir; i++) {
-        const ev = directorEvents[i];
+      for (let i = dirStartIdx; i < dirEndIdx; i++) {
+        const ev = dirSorted[i];
+        const isPriorityDir =
+          ev.domain === 'movement' ||
+          ev.domain === 'boss' ||
+          ev.domain === 'ui' ||
+          ev.domain === 'skill' ||
+          ev.action === 'highspeed_rush';
+        if (!isPriorityDir && dirStride > 1 && (i - dirStartIdx) % dirStride !== 0) continue;
+        if (!isPriorityDir && scheduledDir >= maxWindowDir) continue;
         const t0 = ev.timeSec - windowStartSec;
         if (t0 < 0 || t0 >= windowDurSec - 0.015) continue;
-        const minGap = ev.domain === 'boss' || ev.domain === 'ui' || ev.domain === 'skill' ? 0.015 : 0.026;
+        const minGap = ev.domain === 'boss' || ev.domain === 'ui' || ev.domain === 'skill' || ev.domain === 'movement' ? 0.015 : 0.026;
         const dedupeKey = `${ev.domain}:${ev.skillId || ev.slot || ev.action}`;
         const lastT = lastDomainTime.get(dedupeKey) ?? -1;
         if (t0 - lastT < minGap) continue;
         lastDomainTime.set(dedupeKey, t0);
         scheduledDir++;
         const { node: out, gainScale } = makeSpatialTarget(ev.timeSec, ev.worldPos, sfxBus);
-        const amp = Math.min(0.82, sfxLevel * ev.intensity * gainScale);
+        const amp = Math.min(0.88, sfxLevel * ev.intensity * gainScale);
 
         if (ev.domain === 'weapon') {
+          if (ev.action === 'highspeed_rush') {
+            coveredMoveBuckets.add(Math.round(t0 * 8));
+            const expBuf = getSample('EXPLOSIONS', i) || getSample('KICK', i);
+            if (expBuf) {
+              const rs = offlineCtx.createBufferSource();
+              rs.buffer = expBuf;
+              rs.playbackRate.value = 0.94 + (i % 3) * 0.06;
+              const rg = offlineCtx.createGain();
+              rg.gain.setValueAtTime(Math.min(0.88, amp * 0.72), t0);
+              rs.connect(rg).connect(out);
+              rs.start(t0);
+              if (expBuf.duration > 0.75) rs.stop(Math.min(windowDurSec, t0 + 0.75));
+            }
+            const sub = offlineCtx.createOscillator();
+            const sg = offlineCtx.createGain();
+            sub.type = 'sine';
+            sub.frequency.setValueAtTime(128, t0);
+            sub.frequency.exponentialRampToValueAtTime(30, t0 + 0.2);
+            sg.gain.setValueAtTime(amp * 0.56, t0);
+            sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+            sub.connect(sg).connect(out);
+            sub.start(t0);
+            sub.stop(Math.min(windowDurSec, t0 + 0.24));
+
+            const cSrc = offlineCtx.createBufferSource();
+            cSrc.buffer = noiseBuf;
+            const cLp = offlineCtx.createBiquadFilter();
+            cLp.type = 'lowpass';
+            cLp.frequency.setValueAtTime(640, t0);
+            cLp.frequency.exponentialRampToValueAtTime(140, t0 + 0.18);
+            const cg = offlineCtx.createGain();
+            cg.gain.setValueAtTime(amp * 0.28, t0);
+            cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
+            cSrc.connect(cLp).connect(cg).connect(out);
+            cSrc.start(t0);
+            cSrc.stop(Math.min(windowDurSec, t0 + 0.22));
+            continue;
+          }
           coveredHitBuckets.add(Math.round(t0 * 25));
           const isCrit = ev.action === 'critical_hit' || ev.action === 'ultimate_attack';
           const isClash =
@@ -2056,158 +2189,140 @@ export class VideoExportEngine {
 
         if (ev.domain === 'movement') {
           const act = ev.action || 'dash';
+          coveredMoveBuckets.add(Math.round(t0 * 8));
           const isHeavyLand = act === 'heavy_landing' || act === 'meteor_landing';
-          const realBuf = getSample(isHeavyLand ? 'IMPACTS' : 'FOOTSTEPS', i);
-          if (realBuf) {
-            const rs = offlineCtx.createBufferSource();
-            rs.buffer = realBuf;
-            rs.playbackRate.value = isHeavyLand ? 0.72 : 1.02;
-            const rg = offlineCtx.createGain();
-            rg.gain.setValueAtTime(amp * (isHeavyLand ? 0.56 : 0.34), t0);
-            rs.connect(rg).connect(out);
-            rs.start(t0);
-            if (realBuf.duration > 0.9) rs.stop(Math.min(windowDurSec, t0 + 0.9));
-          }
-
-          if (act === 'frontflip' || act === 'backflip_kick' || act === 'barrel_roll_slash' || act === 'triple_sky_flip') {
-            const isBack = act === 'backflip_kick';
-            const isRoll = act === 'barrel_roll_slash';
-            const isTriple = act === 'triple_sky_flip';
-            const sweeps = isTriple ? 3 : 1;
-            for (let sw = 0; sw < sweeps; sw++) {
-              const st = t0 + sw * 0.14;
-              if (st >= windowDurSec - 0.02) break;
-              const nSrc = offlineCtx.createBufferSource();
-              nSrc.buffer = noiseBuf;
-              const bp = offlineCtx.createBiquadFilter();
-              bp.type = 'bandpass';
-              bp.frequency.setValueAtTime(isBack ? 780 : isRoll ? 560 : 520 + sw * 160, st);
-              bp.frequency.exponentialRampToValueAtTime(isRoll ? 3100 : isBack ? 2400 : 2850, st + 0.16);
-              bp.Q.setValueAtTime(1.4, st);
-              const ng = offlineCtx.createGain();
-              ng.gain.setValueAtTime(amp * 0.56, st);
-              ng.gain.exponentialRampToValueAtTime(0.0001, st + 0.22);
-              nSrc.connect(bp).connect(ng).connect(out);
-              nSrc.start(st);
-              nSrc.stop(Math.min(windowDurSec, st + 0.24));
+          const isMeteor = act === 'meteor_landing';
+          const fireOfflineBoom = (
+            startT: number,
+            gainVal: number,
+            rate: number,
+            subStartHz: number,
+            subEndHz: number,
+            dur: number,
+            crunchHz: number,
+            sampleIdx: number,
+            useFullExp: boolean,
+          ) => {
+            if (startT >= windowDurSec - 0.02) return;
+            const expBuf = getSample('EXPLOSIONS', sampleIdx) || getSample('KICK', sampleIdx);
+            if (expBuf) {
+              const rs = offlineCtx.createBufferSource();
+              rs.buffer = expBuf;
+              rs.playbackRate.value = rate;
+              const rg = offlineCtx.createGain();
+              rg.gain.setValueAtTime(Math.min(0.96, gainVal * (useFullExp ? 0.92 : 0.72)), startT);
+              rs.connect(rg).connect(out);
+              rs.start(startT);
+              const maxD = useFullExp ? 1.45 : 0.72;
+              if (expBuf.duration > maxD) rs.stop(Math.min(windowDurSec, startT + maxD));
             }
-            const fOsc = offlineCtx.createOscillator();
-            const fg = offlineCtx.createGain();
-            fOsc.type = isRoll ? 'sawtooth' : 'sine';
-            fOsc.frequency.setValueAtTime(isBack ? 420 : isRoll ? 260 : isTriple ? 360 : 320, t0);
-            fOsc.frequency.exponentialRampToValueAtTime(isTriple ? 1280 : isRoll ? 920 : 980, t0 + (isTriple ? 0.34 : 0.18));
-            fOsc.frequency.exponentialRampToValueAtTime(isBack ? 110 : 180, t0 + (isTriple ? 0.56 : 0.34));
-            const flp = offlineCtx.createBiquadFilter();
-            flp.type = 'lowpass';
-            flp.frequency.setValueAtTime(isRoll ? 1900 : 1400, t0);
-            fg.gain.setValueAtTime(amp * (isTriple ? 0.44 : 0.34), t0);
-            fg.gain.exponentialRampToValueAtTime(0.0001, t0 + (isTriple ? 0.58 : 0.36));
-            fOsc.connect(flp).connect(fg).connect(out);
-            fOsc.start(t0);
-            fOsc.stop(Math.min(windowDurSec, t0 + 0.6));
-          } else if (act === 'teleport' || act === 'shadow_step') {
-            const cOsc = offlineCtx.createOscillator();
-            const cg = offlineCtx.createGain();
-            cOsc.type = 'sine';
-            cOsc.frequency.setValueAtTime(act === 'shadow_step' ? 540 : 880, t0);
-            cOsc.frequency.exponentialRampToValueAtTime(act === 'shadow_step' ? 210 : 2420, t0 + 0.18);
-            cg.gain.setValueAtTime(amp * 0.38, t0);
-            cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
-            cOsc.connect(cg).connect(out);
-            cOsc.start(t0);
-            cOsc.stop(Math.min(windowDurSec, t0 + 0.24));
-
+            if (useFullExp) {
+              const kickBuf = getSample('KICK', sampleIdx + 1);
+              if (kickBuf) {
+                const ks = offlineCtx.createBufferSource();
+                ks.buffer = kickBuf;
+                ks.playbackRate.value = Math.max(0.72, rate * 0.9);
+                const kg = offlineCtx.createGain();
+                kg.gain.setValueAtTime(Math.min(0.92, gainVal * 0.78), startT);
+                ks.connect(kg).connect(out);
+                ks.start(startT);
+                if (kickBuf.duration > 0.65) ks.stop(Math.min(windowDurSec, startT + 0.65));
+              }
+            }
             const sub = offlineCtx.createOscillator();
             const sg = offlineCtx.createGain();
             sub.type = 'sine';
-            sub.frequency.setValueAtTime(125, t0);
-            sub.frequency.exponentialRampToValueAtTime(32, t0 + 0.16);
-            sg.gain.setValueAtTime(amp * 0.48, t0);
-            sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+            sub.frequency.setValueAtTime(subStartHz, startT);
+            sub.frequency.exponentialRampToValueAtTime(Math.max(20, subEndHz), startT + dur);
+            sg.gain.setValueAtTime(Math.min(0.9, gainVal * (useFullExp ? 0.78 : 0.56)), startT);
+            sg.gain.exponentialRampToValueAtTime(0.0001, startT + dur + 0.04);
             sub.connect(sg).connect(out);
-            sub.start(t0);
-            sub.stop(Math.min(windowDurSec, t0 + 0.2));
-          } else if (act === 'god_movement') {
-            const chord = [220, 330, 554.37];
-            for (let ci = 0; ci < chord.length; ci++) {
-              const gOsc = offlineCtx.createOscillator();
-              const gg = offlineCtx.createGain();
-              gOsc.type = ci === 0 ? 'sawtooth' : 'sine';
-              gOsc.frequency.setValueAtTime(chord[ci], t0);
-              gOsc.frequency.exponentialRampToValueAtTime(chord[ci] * 1.12, t0 + 0.45);
-              const glp = offlineCtx.createBiquadFilter();
-              glp.type = 'lowpass';
-              glp.frequency.setValueAtTime(1800, t0);
-              gg.gain.setValueAtTime(amp * (0.24 / (ci + 1)), t0);
-              gg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.52);
-              gOsc.connect(glp).connect(gg).connect(out);
-              gOsc.start(t0);
-              gOsc.stop(Math.min(windowDurSec, t0 + 0.54));
-            }
-          } else if (act === 'grappling_hook' || act === 'pursuit_lock') {
-            const zOsc = offlineCtx.createOscillator();
-            const zg = offlineCtx.createGain();
-            zOsc.type = 'sine';
-            zOsc.frequency.setValueAtTime(920, t0);
-            zOsc.frequency.exponentialRampToValueAtTime(2180, t0 + 0.15);
-            zg.gain.setValueAtTime(amp * 0.28, t0);
-            zg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
-            zOsc.connect(zg).connect(out);
-            zOsc.start(t0);
-            zOsc.stop(Math.min(windowDurSec, t0 + 0.2));
-          } else if (act === 'water_running') {
-            const nSrc = offlineCtx.createBufferSource();
-            nSrc.buffer = noiseBuf;
-            const bp = offlineCtx.createBiquadFilter();
-            bp.type = 'bandpass';
-            bp.frequency.setValueAtTime(1450, t0);
-            bp.frequency.exponentialRampToValueAtTime(3400, t0 + 0.12);
-            bp.Q.setValueAtTime(1.5, t0);
-            const ng = offlineCtx.createGain();
-            ng.gain.setValueAtTime(amp * 0.32, t0);
-            ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
-            nSrc.connect(bp).connect(ng).connect(out);
-            nSrc.start(t0);
-            nSrc.stop(Math.min(windowDurSec, t0 + 0.15));
-          } else if (isHeavyLand || act === 'meteor_descent') {
-            const lOsc = offlineCtx.createOscillator();
-            const lg = offlineCtx.createGain();
-            lOsc.type = 'sine';
-            lOsc.frequency.setValueAtTime(act === 'meteor_landing' ? 115 : 96, t0);
-            lOsc.frequency.exponentialRampToValueAtTime(24, t0 + 0.36);
-            lg.gain.setValueAtTime(amp * 0.68, t0);
-            lg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.38);
-            lOsc.connect(lg).connect(out);
-            lOsc.start(t0);
-            lOsc.stop(Math.min(windowDurSec, t0 + 0.4));
-          } else if (act !== 'walk' && act !== 'landing') {
-            // Sprint, extreme_sprint, dash, high_speed_dash, free_flight, spiral_flight, aerial_spin, super_jump, double_jump, triple_jump, parkour_vault, slide, wall_run, hovering, aerial_chase, world_travel
-            const isUp = act === 'super_jump' || act === 'double_jump' || act === 'triple_jump' || act === 'parkour_vault' || act === 'free_flight';
-            const isSpin = act === 'spiral_flight' || act === 'aerial_spin';
-            const nSrc = offlineCtx.createBufferSource();
-            nSrc.buffer = noiseBuf;
-            const bp = offlineCtx.createBiquadFilter();
-            bp.type = 'bandpass';
-            bp.frequency.setValueAtTime(isSpin ? 460 : isUp ? 380 : 580, t0);
-            bp.frequency.exponentialRampToValueAtTime(isSpin ? 2100 : isUp ? 1950 : 2800, t0 + 0.22);
-            bp.Q.setValueAtTime(1.1, t0);
-            const ng = offlineCtx.createGain();
-            ng.gain.setValueAtTime(amp * 0.48, t0);
-            ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
-            nSrc.connect(bp).connect(ng).connect(out);
-            nSrc.start(t0);
-            nSrc.stop(Math.min(windowDurSec, t0 + 0.28));
+            sub.start(startT);
+            sub.stop(Math.min(windowDurSec, startT + dur + 0.06));
 
-            const mOsc = offlineCtx.createOscillator();
-            const mg = offlineCtx.createGain();
-            mOsc.type = 'sine';
-            mOsc.frequency.setValueAtTime(isUp ? 190 : 140, t0);
-            mOsc.frequency.exponentialRampToValueAtTime(isUp ? 520 : 48, t0 + 0.16);
-            mg.gain.setValueAtTime(amp * 0.3, t0);
-            mg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
-            mOsc.connect(mg).connect(out);
-            mOsc.start(t0);
-            mOsc.stop(Math.min(windowDurSec, t0 + 0.2));
+            const cSrc = offlineCtx.createBufferSource();
+            cSrc.buffer = noiseBuf;
+            const cLp = offlineCtx.createBiquadFilter();
+            cLp.type = 'lowpass';
+            cLp.frequency.setValueAtTime(Math.min(920, crunchHz), startT);
+            cLp.frequency.exponentialRampToValueAtTime(95, startT + Math.max(0.14, dur * 0.9));
+            cLp.Q.setValueAtTime(0.65, startT);
+            const cg = offlineCtx.createGain();
+            cg.gain.setValueAtTime(Math.min(0.65, gainVal * (useFullExp ? 0.48 : 0.28)), startT);
+            cg.gain.exponentialRampToValueAtTime(0.0001, startT + Math.max(0.16, dur));
+            cSrc.connect(cLp).connect(cg).connect(out);
+            cSrc.start(startT);
+            cSrc.stop(Math.min(windowDurSec, startT + Math.max(0.18, dur + 0.02)));
+          };
+
+          if (isHeavyLand) {
+            // Guaranteed dual-layer ground-shattering explosion (meteor / heavy dive-to-ground impact)
+            const slamAmp = Math.max(amp, sfxLevel * 0.95);
+            fireOfflineBoom(
+              t0,
+              slamAmp,
+              isMeteor ? 0.76 : 0.88,
+              isMeteor ? 142 : 118,
+              isMeteor ? 22 : 26,
+              isMeteor ? 0.62 : 0.42,
+              isMeteor ? 880 : 760,
+              i,
+              true,
+            );
+            if (isMeteor) {
+              fireOfflineBoom(t0 + 0.055, slamAmp * 0.74, 0.68, 92, 20, 0.72, 620, i + 3, true);
+            }
+          } else if (act === 'meteor_descent') {
+            fireOfflineBoom(t0, amp * 0.88, 0.86, 136, 36, 0.34, 720, i, false);
+          } else if (act === 'frontflip' || act === 'backflip_kick' || act === 'barrel_roll_slash' || act === 'triple_sky_flip') {
+            const bursts = act === 'triple_sky_flip' ? 3 : 1;
+            for (let sw = 0; sw < bursts; sw++) {
+              fireOfflineBoom(
+                t0 + sw * 0.14,
+                amp * (sw === 0 ? 0.76 : 0.58),
+                0.98 + sw * 0.06,
+                122 + sw * 14,
+                32,
+                0.22,
+                680,
+                i + sw,
+                false,
+              );
+            }
+          } else if (act === 'teleport' || act === 'shadow_step') {
+            fireOfflineBoom(t0, amp * 0.85, act === 'shadow_step' ? 0.8 : 1.06, 148, 28, 0.24, 740, i, false);
+          } else if (act === 'god_movement') {
+            fireOfflineBoom(t0, amp * 0.94, 0.82, 138, 24, 0.48, 860, i, true);
+          } else if (act === 'grappling_hook' || act === 'pursuit_lock') {
+            fireOfflineBoom(t0, amp * 0.62, 1.12, 156, 46, 0.16, 620, i, false);
+          } else if (act === 'water_running') {
+            fireOfflineBoom(t0, amp * 0.42, 1.04, 96, 38, 0.12, 540, i, false);
+          } else if (act === 'walk' || act === 'landing') {
+            const footBuf = getSample('FOOTSTEPS', i) || getSample('KICK', i);
+            if (footBuf) {
+              const rs = offlineCtx.createBufferSource();
+              rs.buffer = footBuf;
+              const rg = offlineCtx.createGain();
+              rg.gain.setValueAtTime(Math.min(0.65, amp * 0.42), t0);
+              rs.connect(rg).connect(out);
+              rs.start(t0);
+              if (footBuf.duration > 0.35) rs.stop(Math.min(windowDurSec, t0 + 0.35));
+            }
+          } else {
+            // Zero bandpass hiss: replace dash/sprint/jump/flight/hover/slide with punchy sonic boom
+            const isFlight = act === 'free_flight' || act === 'high_speed_flight' || act === 'world_travel' || act === 'hovering';
+            const isUp = act === 'super_jump' || act === 'double_jump' || act === 'triple_jump' || act === 'parkour_vault';
+            fireOfflineBoom(
+              t0,
+              amp * (isFlight ? 0.72 : isUp ? 0.66 : 0.78),
+              isFlight ? 0.9 : isUp ? 1.08 : 0.96,
+              isUp ? 140 : 118,
+              isUp ? 38 : 30,
+              isFlight ? 0.28 : 0.22,
+              isFlight ? 660 : 720,
+              i,
+              act === 'high_speed_dash' || act === 'high_speed_flight' || act === 'world_travel',
+            );
           }
           continue;
         }
@@ -2386,13 +2501,26 @@ export class VideoExportEngine {
       }
 
       // 2C. Spatial 3D fallback cues for any moments not already covered by AudioDirector events
-      const cueStartIdx = lowerBoundTime(cues, windowStartSec);
-      const cueEndIdx = lowerBoundTime(cues, windowEndSec - 0.015);
-      const maxWindowCues = Math.max(550, Math.round(windowDurSec * 20));
+      const cueStartIdx = lowerBoundTime(cuesSorted, windowStartSec);
+      const cueEndIdx = lowerBoundTime(cuesSorted, windowEndSec - 0.015);
+      const cueSpan = Math.max(0, cueEndIdx - cueStartIdx);
+      const maxWindowCues = Math.max(1200, Math.round(windowDurSec * 40));
+      const cueStride = cueSpan > maxWindowCues ? Math.ceil(cueSpan / maxWindowCues) : 1;
       let scheduledCues = 0;
       let lastCueT = -1;
-      for (let i = cueStartIdx; i < cueEndIdx && scheduledCues < maxWindowCues; i++) {
-        const cue = cues[i];
+      for (let i = cueStartIdx; i < cueEndIdx; i++) {
+        const cue = cuesSorted[i];
+        const isPriorityCue =
+          cue.kind === 'flight' ||
+          cue.kind === 'dash' ||
+          cue.kind === 'flip' ||
+          cue.kind === 'dodge' ||
+          cue.kind === 'jump' ||
+          cue.kind === 'explosion' ||
+          cue.kind === 'roar' ||
+          cue.kind === 'boss';
+        if (!isPriorityCue && cueStride > 1 && (i - cueStartIdx) % cueStride !== 0) continue;
+        if (!isPriorityCue && scheduledCues >= maxWindowCues) continue;
         const t0 = cue.timeSec - windowStartSec;
         if (t0 < 0 || t0 >= windowDurSec - 0.015) continue;
         if (cue.kind === 'hit') {
@@ -2401,14 +2529,20 @@ export class VideoExportEngine {
             continue;
           }
         }
-        if (cue.kind !== 'flip' && cue.kind !== 'explosion' && cue.kind !== 'roar' && t0 - lastCueT < 0.025) {
+        if (cue.kind === 'flight' || cue.kind === 'dash') {
+          const mb = Math.round(t0 * 8);
+          if (coveredMoveBuckets.has(mb) || coveredMoveBuckets.has(mb - 1)) {
+            continue;
+          }
+        }
+        if (!isPriorityCue && t0 - lastCueT < 0.025) {
           continue;
         }
         lastCueT = t0;
         scheduledCues++;
 
         const { node: spatialOut, gainScale } = makeSpatialTarget(cue.timeSec, cue.worldPos, sfxBus);
-        const ampBase = Math.min(0.74, sfxLevel * cue.intensity * gainScale);
+        const ampBase = Math.min(0.84, sfxLevel * cue.intensity * gainScale);
 
         if (cue.kind === 'footstep') {
           const thud = offlineCtx.createOscillator();
@@ -2436,35 +2570,43 @@ export class VideoExportEngine {
           continue;
         }
 
-        if (cue.kind === 'flip' || cue.kind === 'dodge' || cue.kind === 'jump') {
+        if (cue.kind === 'flight' || cue.kind === 'dash' || cue.kind === 'flip' || cue.kind === 'dodge' || cue.kind === 'jump') {
+          const isFlight = cue.kind === 'flight';
           const isFlip = cue.kind === 'flip';
-          const nSrc = offlineCtx.createBufferSource();
-          nSrc.buffer = noiseBuf;
-          const bp = offlineCtx.createBiquadFilter();
-          bp.type = 'bandpass';
-          bp.frequency.setValueAtTime(isFlip ? 520 : 680, t0);
-          bp.frequency.exponentialRampToValueAtTime(isFlip ? 2800 : 1900, t0 + (isFlip ? 0.26 : 0.14));
-          bp.Q.setValueAtTime(1.1, t0);
-          const ng = offlineCtx.createGain();
-          ng.gain.setValueAtTime(0.0001, t0);
-          ng.gain.linearRampToValueAtTime(ampBase * (isFlip ? 0.65 : 0.45), t0 + 0.04);
-          ng.gain.exponentialRampToValueAtTime(0.0001, t0 + (isFlip ? 0.34 : 0.19));
-          nSrc.connect(bp).connect(ng).connect(spatialOut);
-          nSrc.start(t0);
-          nSrc.stop(Math.min(windowDurSec, t0 + 0.36));
-          if (isFlip) {
-            const wOsc = offlineCtx.createOscillator();
-            const wg = offlineCtx.createGain();
-            wOsc.type = 'triangle';
-            wOsc.frequency.setValueAtTime(340, t0);
-            wOsc.frequency.exponentialRampToValueAtTime(980, t0 + 0.18);
-            wOsc.frequency.exponentialRampToValueAtTime(220, t0 + 0.36);
-            wg.gain.setValueAtTime(ampBase * 0.22, t0);
-            wg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.37);
-            wOsc.connect(wg).connect(spatialOut);
-            wOsc.start(t0);
-            wOsc.stop(Math.min(windowDurSec, t0 + 0.38));
+          const expBuf = getSample('EXPLOSIONS', i) || getSample('KICK', i);
+          if (expBuf) {
+            const rs = offlineCtx.createBufferSource();
+            rs.buffer = expBuf;
+            rs.playbackRate.value = isFlight ? 0.9 : isFlip ? 1.0 : 0.98 + (i % 3) * 0.04;
+            const rg = offlineCtx.createGain();
+            rg.gain.setValueAtTime(Math.min(0.88, ampBase * (isFlip ? 0.78 : 0.68)), t0);
+            rs.connect(rg).connect(spatialOut);
+            rs.start(t0);
+            if (expBuf.duration > 0.72) rs.stop(Math.min(windowDurSec, t0 + 0.72));
           }
+          const sub = offlineCtx.createOscillator();
+          const sg = offlineCtx.createGain();
+          sub.type = 'sine';
+          sub.frequency.setValueAtTime(isFlip ? 132 : isFlight ? 108 : 122, t0);
+          sub.frequency.exponentialRampToValueAtTime(28, t0 + (isFlight ? 0.28 : 0.2));
+          sg.gain.setValueAtTime(ampBase * 0.52, t0);
+          sg.gain.exponentialRampToValueAtTime(0.0001, t0 + (isFlight ? 0.3 : 0.22));
+          sub.connect(sg).connect(spatialOut);
+          sub.start(t0);
+          sub.stop(Math.min(windowDurSec, t0 + (isFlight ? 0.32 : 0.24)));
+
+          const cSrc = offlineCtx.createBufferSource();
+          cSrc.buffer = noiseBuf;
+          const cLp = offlineCtx.createBiquadFilter();
+          cLp.type = 'lowpass';
+          cLp.frequency.setValueAtTime(isFlight ? 620 : 720, t0);
+          cLp.frequency.exponentialRampToValueAtTime(110, t0 + 0.18);
+          const cg = offlineCtx.createGain();
+          cg.gain.setValueAtTime(ampBase * 0.24, t0);
+          cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
+          cSrc.connect(cLp).connect(cg).connect(spatialOut);
+          cSrc.start(t0);
+          cSrc.stop(Math.min(windowDurSec, t0 + 0.22));
           continue;
         }
 
@@ -2619,7 +2761,7 @@ export class VideoExportEngine {
         ? (async () => {
             try {
               const decodeCtx =
-                opts.director.mixer.ensureContext() || (typeof AudioContext !== 'undefined' ? new AudioContext() : null);
+                opts.director.mixer.ensureContext(true) || (typeof AudioContext !== 'undefined' ? new AudioContext() : null);
               if (decodeCtx) {
                 const cachedCount = await opts.director.mixer.assetBank.preloadAllForExport(decodeCtx, (loaded, total) => {
                   if (loaded === total) {
@@ -2880,10 +3022,20 @@ export class VideoExportEngine {
         // Adaptive backpressure pipeline: prevents GPU VRAM overflow on 4K/8K while keeping hardware NVENC/QSV busy
         while (videoEncoder.encodeQueueSize > maxQueueDepth && !this.offlineStopRequested && !encoderFailure) {
           await new Promise<void>((resolve) => {
-            const timer = window.setTimeout(resolve, 12);
-            dequeueWaiters.push(() => {
-              window.clearTimeout(timer);
+            let settled = false;
+            const waiter = () => {
+              if (settled) return;
+              settled = true;
               resolve();
+            };
+            dequeueWaiters.push(waiter);
+            yieldZeroDelayMacrotask().then(() => {
+              if (!settled) {
+                const idx = dequeueWaiters.indexOf(waiter);
+                if (idx >= 0) dequeueWaiters.splice(idx, 1);
+                settled = true;
+                resolve();
+              }
             });
           });
         }
@@ -2979,7 +3131,7 @@ export class VideoExportEngine {
       if (bankSamples.length > 0 && needsSfxMusicBank) {
         try {
           const decodeCtx =
-            opts.director.mixer.ensureContext() || (typeof AudioContext !== 'undefined' ? new AudioContext() : null);
+            opts.director.mixer.ensureContext(true) || (typeof AudioContext !== 'undefined' ? new AudioContext() : null);
           if (decodeCtx) {
             await opts.director.mixer.assetBank.preloadSpecificIds(
               decodeCtx,
@@ -3269,7 +3421,7 @@ export class VideoExportEngine {
         opts.director.music.update(0.05);
       }
 
-      const ctx = opts.director.mixer.ensureContext() || opts.director.mixer.ctx;
+      const ctx = opts.director.mixer.ensureContext(true) || opts.director.mixer.ctx;
       if (ctx && ctx.state === 'suspended') {
         void ctx.resume().catch(() => undefined);
       }
