@@ -30,7 +30,23 @@ import {
   TtsSynthesisResult,
 } from './OfflineTtsMixer';
 
-export type VideoResolutionPreset = '720p' | '1080p' | '1440p' | '4k' | '8k';
+export type VideoResolutionPreset =
+  | '720p'
+  | '1080p'
+  | '1440p'
+  | '4k'
+  | '8k'
+  | 'tiktok_720p'
+  | 'tiktok_1080p'
+  | 'tiktok_1440p'
+  | 'tiktok_4k'
+  | 'tiktok_8k'
+  | 'portrait_4_5_1080'
+  | 'portrait_4_5_2k'
+  | 'portrait_3_4_1080'
+  | 'portrait_2_3_1080'
+  | 'square_1080'
+  | 'square_2k';
 export type VideoFpsPreset = 30 | 60 | 80 | 90 | 120 | 144 | 240 | 250;
 export type VideoAudioSourceMode = 'full_mix' | 'sfx_music_only' | 'voice_commentator_only' | 'silent';
 export type VideoCodecFamily = 'auto' | 'avc' | 'hevc' | 'av1' | 'vp9' | 'vp8';
@@ -327,11 +343,22 @@ export const DEFAULT_VIDEO_EXPORT_CONFIG: VideoExportConfig = {
 };
 
 export const RESOLUTION_DIMENSIONS: Record<VideoResolutionPreset, { w: number; h: number; label: string }> = {
-  '720p': { w: 1280, h: 720, label: '1280×720 (HD)' },
-  '1080p': { w: 1920, h: 1080, label: '1920×1080 (Full HD)' },
-  '1440p': { w: 2560, h: 1440, label: '2560×1440 (2K QHD)' },
-  '4k': { w: 3840, h: 2160, label: '3840×2160 (4K UHD)' },
-  '8k': { w: 7680, h: 4320, label: '7680×4320 (8K UHD)' },
+  '720p': { w: 1280, h: 720, label: '1280×720 (HD 16:9)' },
+  '1080p': { w: 1920, h: 1080, label: '1920×1080 (Full HD 16:9)' },
+  '1440p': { w: 2560, h: 1440, label: '2560×1440 (2K QHD 16:9)' },
+  '4k': { w: 3840, h: 2160, label: '3840×2160 (4K UHD 16:9)' },
+  '8k': { w: 7680, h: 4320, label: '7680×4320 (8K UHD 16:9)' },
+  tiktok_720p: { w: 720, h: 1280, label: '720×1280 (9:16 HD TikTok/Shorts)' },
+  tiktok_1080p: { w: 1080, h: 1920, label: '1080×1920 (9:16 Full HD TikTok/Shorts)' },
+  tiktok_1440p: { w: 1440, h: 2560, label: '1440×2560 (9:16 2K TikTok/Shorts)' },
+  tiktok_4k: { w: 2160, h: 3840, label: '2160×3840 (9:16 4K TikTok/Shorts)' },
+  tiktok_8k: { w: 4320, h: 7680, label: '4320×7680 (9:16 8K Master Dọc)' },
+  portrait_4_5_1080: { w: 1080, h: 1350, label: '1080×1350 (4:5 Dọc Feed IG/YT)' },
+  portrait_4_5_2k: { w: 1440, h: 1800, label: '1440×1800 (4:5 2K Dọc Feed)' },
+  portrait_3_4_1080: { w: 1080, h: 1440, label: '1080×1440 (3:4 Dọc Reels/TikTok)' },
+  portrait_2_3_1080: { w: 1080, h: 1620, label: '1080×1620 (2:3 Dọc YT/Pinterest)' },
+  square_1080: { w: 1080, h: 1080, label: '1080×1080 (1:1 Vuông TikTok/YT)' },
+  square_2k: { w: 1440, h: 1440, label: '1440×1440 (1:1 2K Vuông)' },
 };
 
 export function selectSupportedCodec(
@@ -794,7 +821,7 @@ export class VideoExportEngine {
     codecTag: string,
     displayLabel?: string,
   ) {
-    const s = h / 1080;
+    const s = Math.min(w / 1380, h / 1080);
     const pad = Math.round(16 * s);
 
     const drawPanel = (x: number, y: number, pw: number, ph: number, r = 8 * s, border = 'rgba(200, 165, 91, 0.72)') => {
@@ -2706,21 +2733,22 @@ export class VideoExportEngine {
   private async runOfflineWebCodecsExport(opts: OfflineExportCallbacks) {
     const rawDim = RESOLUTION_DIMENSIONS[this.config.resolution];
     const maxGpuDim = Math.max(1024, (opts.maxRenderDim || 8192) & ~1);
-    const aspect = rawDim.w / Math.max(1, rawDim.h);
-    const targetW = Math.max(2, Math.min(Math.round(rawDim.w) & ~1, maxGpuDim));
-    const targetH = Math.max(2, Math.min(Math.round(targetW / aspect) & ~1, maxGpuDim));
+    const gpuFitScale = Math.min(1, maxGpuDim / Math.max(1, rawDim.w), maxGpuDim / Math.max(1, rawDim.h));
+    const targetW = Math.max(2, Math.round(rawDim.w * gpuFitScale) & ~1);
+    const targetH = Math.max(2, Math.round(rawDim.h * gpuFitScale) & ~1);
     const dim = { w: targetW, h: targetH, label: `${targetW}×${targetH}` };
+    const longEdge = Math.max(targetW, targetH);
     const fps = this.config.fps;
     const minRecommendedBps =
-      targetW >= 7680
+      longEdge >= 7680
         ? fps >= 60
           ? 110_000_000
           : 85_000_000
-        : targetW >= 3840
+        : longEdge >= 3840
           ? fps >= 60
             ? 45_000_000
             : 32_000_000
-          : targetW >= 2560
+          : longEdge >= 2560
             ? 24_000_000
             : 8_000_000;
     const bitrateBps = Math.max(
@@ -2887,8 +2915,9 @@ export class VideoExportEngine {
       const canGpuCompositeHud = canZeroCopyGpu && this.config.includeHud && gpuHudSupported;
       const compCtx = canZeroCopyGpu ? null : this.getOrCreateCompositionCanvas(dim.w, dim.h);
       const compCanvas = canZeroCopyGpu ? null : this.offlineCanvas!;
-      const hudTexW = Math.min(3840, dim.w);
-      const hudTexH = Math.max(2, Math.round((hudTexW / Math.max(1, dim.w)) * dim.h) & ~1);
+      const hudTexScale = Math.min(1, 3840 / Math.max(1, Math.max(dim.w, dim.h)));
+      const hudTexW = Math.max(2, Math.round(dim.w * hudTexScale) & ~1);
+      const hudTexH = Math.max(2, Math.round(dim.h * hudTexScale) & ~1);
       const gpuHudSurface = canGpuCompositeHud ? this.getOrCreateHudOverlayCanvas(hudTexW, hudTexH) : null;
       if (gpuHudSurface && pipelineSession.setOfflineHudOverlayCanvas) {
         pipelineSession.setOfflineHudOverlayCanvas(gpuHudSurface.canvas, true);

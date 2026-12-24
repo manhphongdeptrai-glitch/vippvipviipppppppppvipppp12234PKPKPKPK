@@ -620,7 +620,18 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       onChange={(e) => {
                         const res = e.target.value as VideoResolutionPreset;
                         const recBitrate =
-                          res === '8k' ? 120 : res === '4k' ? 45 : res === '1440p' ? 24 : res === '1080p' ? 16 : 8;
+                          res === '8k' || res === 'tiktok_8k'
+                            ? 120
+                            : res === '4k' || res === 'tiktok_4k'
+                              ? 45
+                              : res === '1440p' ||
+                                  res === 'tiktok_1440p' ||
+                                  res === 'portrait_4_5_2k' ||
+                                  res === 'square_2k'
+                                ? 24
+                                : res === '720p' || res === 'tiktok_720p'
+                                  ? 8
+                                  : 16;
                         updateVideo({
                           resolution: res,
                           bitrateMbps: Math.max(videoConfig.bitrateMbps, recBitrate),
@@ -628,11 +639,28 @@ export const UpgradeStudioModal: React.FC<UpgradeStudioModalProps> = ({
                       }}
                       className="w-full rounded bg-[#1b1510] border border-[#8a7243]/60 px-2 py-1.5 text-xs"
                     >
-                      <option value="720p">720p HD (1280×720)</option>
-                      <option value="1080p">1080p Full HD (1920×1080)</option>
-                      <option value="1440p">1440p 2K QHD (2560×1440)</option>
-                      <option value="4k">4K UHD (3840×2160)</option>
-                      <option value="8k">8K UHD (7680×4320)</option>
+                      <optgroup label="Khung Dọc 9:16 (TikTok / YouTube Shorts / Reels)">
+                        <option value="tiktok_720p">9:16 HD — 720×1280 (Nhẹ)</option>
+                        <option value="tiktok_1080p">9:16 Full HD — 1080×1920 (Chuẩn TikTok / Shorts)</option>
+                        <option value="tiktok_1440p">9:16 2K — 1440×2560 (Sắc nét)</option>
+                        <option value="tiktok_4k">9:16 4K UHD — 2160×3840 (Ultra Shorts)</option>
+                        <option value="tiktok_8k">9:16 8K UHD — 4320×7680 (Master Dọc)</option>
+                      </optgroup>
+                      <optgroup label="Khung Dọc Feed &amp; Vuông (IG / FB / YT / TikTok)">
+                        <option value="portrait_4_5_1080">4:5 Dọc Feed — 1080×1350 (IG/FB/YT)</option>
+                        <option value="portrait_4_5_2k">4:5 Dọc 2K — 1440×1800 (Sắc nét)</option>
+                        <option value="portrait_3_4_1080">3:4 Dọc — 1080×1440 (TikTok/Reels)</option>
+                        <option value="portrait_2_3_1080">2:3 Dọc — 1080×1620 (YT Vertical)</option>
+                        <option value="square_1080">1:1 Vuông — 1080×1080 (TikTok/YT/FB)</option>
+                        <option value="square_2k">1:1 Vuông 2K — 1440×1440 (Master)</option>
+                      </optgroup>
+                      <optgroup label="Khung Ngang 16:9 (YouTube / Điện Ảnh)">
+                        <option value="720p">16:9 HD — 1280×720</option>
+                        <option value="1080p">16:9 Full HD — 1920×1080</option>
+                        <option value="1440p">16:9 2K QHD — 2560×1440</option>
+                        <option value="4k">16:9 4K UHD — 3840×2160</option>
+                        <option value="8k">16:9 8K UHD — 7680×4320</option>
+                      </optgroup>
                     </select>
                   </label>
 
