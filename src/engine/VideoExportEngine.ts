@@ -2067,59 +2067,58 @@ export class VideoExportEngine {
             ev.action === 'combo_attack' ||
             ev.action === 'bow_release' ||
             ev.action === 'ground_slash';
-          const cat = isSwing ? 'WEAPONS' : isCrit ? 'IMPACTS' : 'COMBAT';
+          const cat = isSwing ? 'WEAPONS' : isCrit || isClash ? 'EXPLOSIONS' : 'COMBAT';
           const realBuf = getSample(cat, i);
           if (realBuf) {
             const rs = offlineCtx.createBufferSource();
             rs.buffer = realBuf;
-            rs.playbackRate.value = isCrit ? 0.92 : 0.96 + (i % 5) * 0.03;
+            rs.playbackRate.value = isCrit || isClash ? 0.86 + (i % 4) * 0.04 : 0.96 + (i % 5) * 0.03;
             const rg = offlineCtx.createGain();
-            rg.gain.setValueAtTime(amp * (isCrit ? 0.56 : 0.4), t0);
+            rg.gain.setValueAtTime(amp * (isCrit || isClash ? 0.6 : 0.4), t0);
             rs.connect(rg).connect(out);
             rs.start(t0);
             if (realBuf.duration > 1.0) rs.stop(Math.min(windowDurSec, t0 + 1.0));
           }
 
           if (isClash) {
-            // Pure steel resonance + sub thump (no dry triangle stick knock)
+            // Layered cinematic explosion boom (sub-bass drop + sawtooth punch + low-pass roar)
+            const isParry = ev.action === 'perfect_parry' || ev.action === 'parry_clang';
+            const boomDur = isParry ? 0.46 : 0.36;
             const sub = offlineCtx.createOscillator();
             const sg = offlineCtx.createGain();
             sub.type = 'sine';
-            sub.frequency.setValueAtTime(108, t0);
-            sub.frequency.exponentialRampToValueAtTime(28, t0 + 0.14);
-            sg.gain.setValueAtTime(amp * 0.46, t0);
-            sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.15);
+            sub.frequency.setValueAtTime(isParry ? 138 : 124, t0);
+            sub.frequency.exponentialRampToValueAtTime(24, t0 + boomDur);
+            sg.gain.setValueAtTime(amp * (isParry ? 0.62 : 0.54), t0);
+            sg.gain.exponentialRampToValueAtTime(0.0001, t0 + boomDur + 0.02);
             sub.connect(sg).connect(out);
             sub.start(t0);
-            sub.stop(Math.min(windowDurSec, t0 + 0.16));
+            sub.stop(Math.min(windowDurSec, t0 + boomDur + 0.03));
 
-            const isParry = ev.action === 'perfect_parry' || ev.action === 'parry_clang';
-            const partials = isParry ? [1840, 2910] : [1360, 2140];
-            for (let pi = 0; pi < partials.length; pi++) {
-              const pOsc = offlineCtx.createOscillator();
-              const pg = offlineCtx.createGain();
-              pOsc.type = 'sine';
-              pOsc.frequency.setValueAtTime(partials[pi] * (0.97 + (i % 3) * 0.02), t0);
-              pOsc.frequency.exponentialRampToValueAtTime(partials[pi] * 0.91, t0 + (isParry ? 0.3 : 0.2));
-              pg.gain.setValueAtTime(amp * (0.16 / (pi + 1)), t0);
-              pg.gain.exponentialRampToValueAtTime(0.0001, t0 + (isParry ? 0.32 : 0.21));
-              pOsc.connect(pg).connect(out);
-              pOsc.start(t0);
-              pOsc.stop(Math.min(windowDurSec, t0 + 0.34));
-            }
+            const slam = offlineCtx.createOscillator();
+            const slg = offlineCtx.createGain();
+            slam.type = 'sawtooth';
+            slam.frequency.setValueAtTime(isParry ? 182 : 162, t0);
+            slam.frequency.exponentialRampToValueAtTime(30, t0 + 0.28);
+            slg.gain.setValueAtTime(amp * 0.26, t0);
+            slg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.29);
+            slam.connect(slg).connect(out);
+            slam.start(t0);
+            slam.stop(Math.min(windowDurSec, t0 + 0.3));
 
             const nSrc = offlineCtx.createBufferSource();
             nSrc.buffer = noiseBuf;
-            const bp = offlineCtx.createBiquadFilter();
-            bp.type = 'bandpass';
-            bp.frequency.setValueAtTime(2750, t0);
-            bp.Q.setValueAtTime(1.8, t0);
+            const lp = offlineCtx.createBiquadFilter();
+            lp.type = 'lowpass';
+            lp.frequency.setValueAtTime(isParry ? 1520 : 1280, t0);
+            lp.frequency.exponentialRampToValueAtTime(105, t0 + boomDur);
+            lp.Q.setValueAtTime(0.9, t0);
             const ng = offlineCtx.createGain();
-            ng.gain.setValueAtTime(amp * 0.22, t0);
-            ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.09);
-            nSrc.connect(bp).connect(ng).connect(out);
+            ng.gain.setValueAtTime(amp * (isParry ? 0.44 : 0.36), t0);
+            ng.gain.exponentialRampToValueAtTime(0.0001, t0 + boomDur);
+            nSrc.connect(lp).connect(ng).connect(out);
             nSrc.start(t0);
-            nSrc.stop(Math.min(windowDurSec, t0 + 0.1));
+            nSrc.stop(Math.min(windowDurSec, t0 + boomDur + 0.02));
           } else if (isSwing) {
             const isHeavy = ev.action === 'heavy_attack' || ev.action === 'ground_slash';
             const nSrc = offlineCtx.createBufferSource();

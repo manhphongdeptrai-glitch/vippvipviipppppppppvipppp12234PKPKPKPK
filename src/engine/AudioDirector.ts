@@ -576,15 +576,27 @@ export class AudioDirector {
         ? 0.78
         : event === 'midair_collision' || event === 'shockwave'
           ? 0.56
-          : event === 'weapon_charge'
-            ? 0.45
-            : event === 'weapon_clash' || event === 'metal_clash'
-              ? 0.38
-              : 0.28;
+          : event === 'weapon_clash' ||
+              event === 'metal_clash' ||
+              event === 'perfect_parry' ||
+              event === 'parry_clang' ||
+              event === 'shield_block' ||
+              event === 'weapon_break'
+            ? 0.52
+            : event === 'weapon_charge'
+              ? 0.45
+              : 0.34;
 
     const route = this.mixer.allocateRoute(bus, dur, {
       category:
-        event === 'midair_collision' || event === 'boss_ultimate'
+        event === 'midair_collision' ||
+        event === 'boss_ultimate' ||
+        event === 'weapon_clash' ||
+        event === 'metal_clash' ||
+        event === 'perfect_parry' ||
+        event === 'parry_clang' ||
+        event === 'shield_block' ||
+        event === 'weapon_break'
           ? 'explosion'
           : bus === 'skills'
             ? 'skill'
@@ -596,7 +608,7 @@ export class AudioDirector {
       throttleMs: cooldown,
       sourceId: opts?.sourceId || `weapon_${family}`,
       eventId: opts?.eventId || event,
-      reverbSend: event === 'weapon_clash' || event === 'perfect_parry' || event === 'metal_clash' || event === 'midair_collision' ? 0.45 : undefined,
+      reverbSend: event === 'weapon_clash' || event === 'perfect_parry' || event === 'metal_clash' || event === 'midair_collision' ? 0.48 : undefined,
       ...opts,
     });
     if (!route) return;
@@ -635,26 +647,27 @@ export class AudioDirector {
       return;
     }
     if (event === 'sword_slash_hit') {
-      // Real CC0 sword/blade slice + metal impact + sharp steel shimmer
-      this.mixer.assetBank.playCategorySample(ctx, input, 'WEAPONS', undefined, {
-        gain: 0.76 * forceScale,
-        pitchMin: 0.88,
-        pitchMax: 1.14,
-        groupKey: 'hit_sword_smp',
-        maxGroupPolyphony: 6,
-        onNodeSpawned: trackSample,
-      });
-      this.mixer.assetBank.playCategorySample(ctx, input, 'IMPACTS', undefined, {
-        gain: 0.52 * forceScale,
-        pitchMin: 0.9,
-        pitchMax: 1.18,
-        groupKey: 'hit_blade_imp',
+      // Explosive blade burst (sub boom + explosion sample + low roar, no metallic clacking)
+      this.mixer.assetBank.playCategorySample(ctx, input, 'EXPLOSIONS', undefined, {
+        gain: 0.66 * forceScale,
+        pitchMin: 0.84,
+        pitchMax: 1.08,
+        groupKey: 'hit_sword_exp',
         maxGroupPolyphony: 5,
         onNodeSpawned: trackSample,
       });
-      this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 2800 * pitch, 520, 0.22 * forceScale, route);
-      this.spawnToneSweep(ctx, input, now, 155 * pitch, 38, 0.2, 'sawtooth', 0.22 * forceScale, route);
-      this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch * 1.15, 0.3, 0.15 * forceScale, route);
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', 'punchy_club', {
+        gain: 0.52 * forceScale,
+        pitchMin: 0.76,
+        pitchMax: 0.96,
+        filterCutoffHz: 620,
+        groupKey: 'hit_blade_kick',
+        maxGroupPolyphony: 5,
+        onNodeSpawned: trackSample,
+      });
+      this.spawnToneSweep(ctx, input, now, 142 * pitch, 26, 0.28, 'sine', 0.34 * forceScale, route);
+      this.spawnToneSweep(ctx, input, now, 168 * pitch, 34, 0.22, 'sawtooth', 0.22 * forceScale, route);
+      this.spawnFilteredNoise(ctx, input, now, 0.28, 'lowpass', 1350 * pitch, 120, 0.26 * forceScale, route);
       return;
     }
     if (event === 'midair_collision') {
@@ -754,7 +767,7 @@ export class AudioDirector {
     }
 
     // 3. Shield Block / Perfect Parry / Parry Clang / Weapon Clash / Metal Clash / Weapon Break
-    // True steel harmonics + heavy sub punch + blade air shear (ZERO hollow wooden stick knocks)
+    // Deep cinematic explosion booms instead of crude metallic clacks
     if (
       event === 'shield_block' ||
       event === 'perfect_parry' ||
@@ -765,75 +778,80 @@ export class AudioDirector {
     ) {
       const isParry = event === 'perfect_parry' || event === 'parry_clang';
       const isClash = event === 'weapon_clash' || event === 'metal_clash';
+      const isBreak = event === 'weapon_break';
+      const boomPower = isParry || isBreak ? 1.18 : isClash ? 1.05 : 0.85;
       if (isParry) this.music.triggerStinger('parry');
-      this.mixer.assetBank.playCategorySample(ctx, input, 'IMPACTS', undefined, {
-        gain: (isParry ? 0.82 : isClash ? 0.72 : 0.6) * forceScale,
-        pitchMin: isParry ? 1.0 : 0.86,
-        pitchMax: isParry ? 1.24 : 1.16,
-        groupKey: isParry ? 'parry_imp_smp' : 'clash_imp_smp',
-        maxGroupPolyphony: 5,
+      this.mixer.assetBank.playCategorySample(ctx, input, 'EXPLOSIONS', undefined, {
+        gain: (isParry ? 0.82 : isClash ? 0.74 : 0.62) * forceScale,
+        pitchMin: isParry ? 0.82 : 0.76,
+        pitchMax: isParry ? 1.06 : 0.98,
+        groupKey: isParry ? 'parry_exp_smp' : 'clash_exp_smp',
+        maxGroupPolyphony: 4,
         onNodeSpawned: trackSample,
       });
-      const ringHz = (isParry ? 1980 : isClash ? 1560 : 620) * pitch;
-      this.spawnToneSweep(ctx, input, now, isParry ? 112 : 94, 28, 0.22, 'sine', (isParry ? 0.24 : 0.19) * forceScale, route);
-      this.spawnMetallicShimmer(ctx, input, now, ringHz, isParry ? 0.34 : 0.24, (isParry ? 0.14 : 0.1) * forceScale, route);
-      this.spawnMetallicShimmer(ctx, input, now + 0.008, ringHz * 1.49, isParry ? 0.3 : 0.21, (isParry ? 0.09 : 0.07) * forceScale, route);
-      if (lod === 'near') {
-        this.spawnMetallicShimmer(ctx, input, now + 0.015, ringHz * 2.18, 0.18, 0.05 * forceScale, route);
-      }
-      this.spawnFilteredNoise(ctx, input, now, 0.15, 'bandpass', 2400, 640, (isClash ? 0.14 : 0.11) * forceScale, route);
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isParry || isClash ? 'massive_boss' : 'cinematic_impact', {
+        gain: (isParry ? 0.66 : isClash ? 0.58 : 0.48) * forceScale,
+        pitchMin: 0.78,
+        pitchMax: 0.96,
+        filterCutoffHz: 680,
+        groupKey: 'clash_exp_kick',
+        maxGroupPolyphony: 4,
+        onNodeSpawned: trackSample,
+      });
+      // Sub-bass explosion boom + mid-low shockwave blast + rolling blast tail
+      this.spawnToneSweep(ctx, input, now, (isParry ? 138 : 124) * pitch, 24, isParry ? 0.48 : 0.38, 'sine', 0.36 * boomPower * forceScale, route);
+      this.spawnToneSweep(ctx, input, now, (isParry ? 185 : 162) * pitch, 30, isParry ? 0.36 : 0.28, 'sawtooth', 0.24 * boomPower * forceScale, route);
+      this.spawnFilteredNoise(ctx, input, now, isParry ? 0.46 : 0.36, 'lowpass', isParry ? 1550 : 1280, 105, 0.28 * boomPower * forceScale, route);
+      this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 920, 160, 0.18 * boomPower * forceScale, route);
       return;
     }
 
-    // 4. Hit Events (weapon_hit, armor_hit, critical_hit) — Heavy multi-layer AAA punch + blade/armor texture
+    // 4. Hit Events (weapon_hit, armor_hit, critical_hit) — Explosive cinematic impacts (no metallic clacks)
     if (event === 'weapon_hit' || event === 'armor_hit' || event === 'critical_hit') {
       const mat: TargetImpactMaterial = opts?.material || (event === 'armor_hit' ? 'armor' : 'flesh');
       const isCrit = event === 'critical_hit';
+      const isHard = mat === 'armor' || mat === 'shield' || mat === 'stone';
 
-      // Layer A: Real CC0 punch/impact/weapon audio
+      // Layer A: Real CC0 explosion/combat audio
       this.mixer.assetBank.playCategorySample(
         ctx,
         input,
-        isCrit ? 'EXPLOSIONS' : mat === 'armor' || mat === 'shield' ? 'IMPACTS' : 'COMBAT',
+        isCrit || isHard ? 'EXPLOSIONS' : 'COMBAT',
         undefined,
         {
-          gain: (isCrit ? 0.78 : 0.7) * Math.min(1.35, spec.weight) * forceScale,
-          pitchMin: isCrit ? 0.85 : 0.88,
-          pitchMax: isCrit ? 1.12 : 1.14,
+          gain: (isCrit ? 0.78 : isHard ? 0.72 : 0.66) * Math.min(1.35, spec.weight) * forceScale,
+          pitchMin: isCrit ? 0.8 : 0.84,
+          pitchMax: isCrit ? 1.04 : 1.08,
           groupKey: isCrit ? 'hit_crit_smp' : `hit_${mat}_smp`,
-          maxGroupPolyphony: 6,
+          maxGroupPolyphony: 5,
           onNodeSpawned: trackSample,
         },
       );
-      // Layer B: Tight sub-kick chest impact for cinematic punch
-      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isCrit ? 'massive_boss' : 'punchy_club', {
-        gain: (isCrit ? 0.58 : 0.38) * forceScale,
+      // Layer B: Tight sub-kick chest impact for cinematic boom
+      this.mixer.assetBank.playCategorySample(ctx, input, 'KICK', isCrit || isHard ? 'massive_boss' : 'punchy_club', {
+        gain: (isCrit ? 0.6 : isHard ? 0.5 : 0.4) * forceScale,
         pitchMin: 0.74,
         pitchMax: 0.94,
-        filterCutoffHz: isCrit ? 900 : 480,
+        filterCutoffHz: isCrit ? 900 : 540,
         groupKey: 'hit_wp_sub',
         maxGroupPolyphony: 4,
         onNodeSpawned: trackSample,
       });
 
-      const subVol = (isCrit ? 0.34 : 0.24) * Math.min(1.35, spec.weight) * forceScale;
-      this.spawnToneSweep(ctx, input, now, isCrit ? 175 : 122, 30, isCrit ? 0.28 : 0.19, isCrit ? 'sawtooth' : 'sine', subVol, route);
-
-      if (mat === 'armor' || mat === 'shield' || mat === 'stone') {
-        this.spawnMetallicShimmer(ctx, input, now, (mat === 'stone' ? 540 : 1840) * pitch, 0.26, 0.16 * forceScale, route);
-        this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 2200, 620, 0.18 * forceScale, route);
-      } else {
-        // Sharp blade/impact snap + meaty low-mid body instead of flat stick click
-        this.spawnFilteredNoise(ctx, input, now, 0.09, 'highpass', 2400, 900, 0.13 * forceScale, route);
-        this.spawnFilteredNoise(ctx, input, now, 0.16, 'bandpass', 1050, 160, 0.2 * forceScale, route);
-        if (family !== 'hammer') {
-          this.spawnMetallicShimmer(ctx, input, now, spec.metalRingHz * pitch, 0.16, 0.085 * forceScale, route);
-        }
-      }
-
-      if (isCrit && lod !== 'far') {
-        this.spawnMetallicShimmer(ctx, input, now, 1620 * pitch, 0.34, 0.15, route);
-      }
+      const subVol = (isCrit ? 0.36 : isHard ? 0.3 : 0.26) * Math.min(1.35, spec.weight) * forceScale;
+      this.spawnToneSweep(ctx, input, now, isCrit ? 165 : isHard ? 132 : 122, 26, isCrit ? 0.36 : 0.26, isCrit ? 'sawtooth' : 'sine', subVol, route);
+      this.spawnToneSweep(ctx, input, now, isCrit ? 112 : 96, 22, isCrit ? 0.38 : 0.28, 'sine', (isCrit ? 0.32 : 0.22) * forceScale, route);
+      this.spawnFilteredNoise(
+        ctx,
+        input,
+        now,
+        isCrit ? 0.34 : isHard ? 0.28 : 0.2,
+        'lowpass',
+        isCrit ? 1480 : isHard ? 1180 : 980,
+        105,
+        (isCrit ? 0.28 : isHard ? 0.24 : 0.2) * forceScale,
+        route,
+      );
       return;
     }
 
@@ -1344,10 +1362,17 @@ export class AudioDirector {
     });
     if (!route) return;
     const { ctx, now, input } = route;
-    // Warm distant war drum & muffled blade wind — NO repetitive dry stick clacking
-    this.spawnToneSweep(ctx, input, now, 78, 32, 0.18, 'sine', 0.055, route);
-    this.spawnFilteredNoise(ctx, input, now, 0.18, 'bandpass', 960, 320, 0.048, route);
-    this.spawnMetallicShimmer(ctx, input, now + 0.02, 1380 + Math.random() * 440, 0.16, 0.028, route);
+    // Distant battlefield explosion rumble — NO clacking metallic pings
+    this.mixer.assetBank.playCategorySample(ctx, input, 'EXPLOSIONS', undefined, {
+      gain: 0.28,
+      pitchMin: 0.72,
+      pitchMax: 0.92,
+      groupKey: 'legion_exp_smp',
+      maxGroupPolyphony: 2,
+      onNodeSpawned: (node, sDur) => route.trackNode(node, sDur),
+    });
+    this.spawnToneSweep(ctx, input, now, 92, 24, 0.28, 'sine', 0.12, route);
+    this.spawnFilteredNoise(ctx, input, now, 0.28, 'lowpass', 780, 95, 0.095, route);
   }
 
   public playUiSfx(kind: UiAudioKind) {
@@ -1480,8 +1505,8 @@ export class AudioDirector {
     this.spawnToneSweep(ctx, input, now, kind === 'lightning' ? 420 : 175, 48, 0.32, 'sawtooth', 0.16 * amp, route);
     // Layer 4 & 5: Energy Texture + High Crisp Detail
     this.spawnFilteredNoise(ctx, input, now, 0.44, 'lowpass', kind === 'lightning' ? 3200 : 1350, 95, 0.18 * amp, route);
-    if (kind === 'ultimate' || kind === 'parry' || kind === 'finisher' || kind === 'crit') {
-      this.spawnMetallicShimmer(ctx, input, now, kind === 'parry' ? 2300 : 1480, 0.38, 0.11 * amp, route);
+    if (kind === 'ultimate' || kind === 'finisher' || kind === 'crit') {
+      this.spawnMetallicShimmer(ctx, input, now, 1480, 0.38, 0.08 * amp, route);
     }
   }
 
