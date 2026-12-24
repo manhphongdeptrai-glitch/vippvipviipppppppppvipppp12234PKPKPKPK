@@ -12,7 +12,6 @@ import {
 } from 'webm-muxer';
 import { AudioDirector, RecordedDirectorAudioEvent } from './AudioDirector';
 import type { RecordedBankSample } from './AudioAssetBank';
-import { AudioSettings } from './AudioTypes';
 import { computeSkillAudioFingerprint, SkillAudioContextHint } from './SkillAudioEngine';
 import {
   computeRacingAirCutoffHz,
@@ -30,14 +29,13 @@ import {
   synthesizeTtsSegmentsOffline,
   TtsSynthesisResult,
 } from './OfflineTtsMixer';
-import { fixWebmDuration } from './webmDurationFix';
 
 export type VideoResolutionPreset = '720p' | '1080p' | '1440p' | '4k' | '8k';
 export type VideoFpsPreset = 30 | 60 | 80 | 90 | 120 | 144 | 240 | 250;
 export type VideoAudioSourceMode = 'full_mix' | 'sfx_music_only' | 'voice_commentator_only' | 'silent';
 export type VideoCodecFamily = 'auto' | 'avc' | 'hevc' | 'av1' | 'vp9' | 'vp8';
 export type VideoContainerFormat = 'mp4' | 'webm';
-export type VideoExportMode = 'offline_webcodecs' | 'mediarecorder_fallback';
+export type VideoExportMode = 'offline_webcodecs';
 
 export interface VideoExportConfig {
   resolution: VideoResolutionPreset;
@@ -49,6 +47,14 @@ export interface VideoExportConfig {
   exportMode: VideoExportMode;
   clipDurationSec: number;
   includeHud: boolean;
+}
+
+export interface VideoExportLogEntry {
+  id: number;
+  timeLabel: string;
+  level: 'info' | 'warn' | 'error';
+  stage: string;
+  message: string;
 }
 
 export interface VideoExportStatus {
@@ -67,6 +73,10 @@ export interface VideoExportStatus {
   totalFrames: number;
   phaseLabel: string;
   webCodecsSupported: boolean;
+  currentStage: string;
+  lastError: string | null;
+  lastErrorStage: string | null;
+  logs: VideoExportLogEntry[];
 }
 
 export interface AvSyncProbeReport {
@@ -324,41 +334,14 @@ export const RESOLUTION_DIMENSIONS: Record<VideoResolutionPreset, { w: number; h
   '8k': { w: 7680, h: 4320, label: '7680×4320 (8K UHD)' },
 };
 
-const CODEC_PRIORITY_MEDIA_RECORDER_AVC = [
-  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-  'video/mp4;codecs=avc1,mp4a',
-  'video/webm;codecs=h264,opus',
-  'video/webm;codecs=vp9,opus',
-  'video/webm;codecs=vp8,opus',
-  'video/webm',
-];
-
-const CODEC_PRIORITY_MEDIA_RECORDER_WEBM = [
-  'video/webm;codecs=vp9,opus',
-  'video/webm;codecs=vp8,opus',
-  'video/webm',
-  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-  'video/mp4;codecs=avc1,mp4a',
-];
-
-export function selectSupportedCodec(prefCodec: VideoCodecFamily = 'avc'): { mimeType: string; ext: 'mp4' | 'webm' } {
-  if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: 'video/mp4', ext: 'mp4' };
-  }
-  const list =
-    prefCodec === 'vp9' || prefCodec === 'vp8' || prefCodec === 'av1'
-      ? CODEC_PRIORITY_MEDIA_RECORDER_WEBM
-      : CODEC_PRIORITY_MEDIA_RECORDER_AVC;
-  for (const c of list) {
-    try {
-      if (MediaRecorder.isTypeSupported(c)) {
-        return { mimeType: c, ext: c.startsWith('video/mp4') ? 'mp4' : 'webm' };
-      }
-    } catch {
-      // Ignore probe failure
-    }
-  }
-  return { mimeType: 'video/webm', ext: 'webm' };
+export function selectSupportedCodec(
+  prefCodec: VideoCodecFamily = 'avc',
+  prefContainer: VideoContainerFormat = 'mp4',
+): { mimeType: string; ext: 'mp4' | 'webm' } {
+  const isWebm = prefContainer === 'webm' || prefCodec === 'vp9' || prefCodec === 'vp8';
+  return isWebm
+    ? { mimeType: `video/webm;codecs=${prefCodec === 'vp8' ? 'vp8' : 'vp9'},opus`, ext: 'webm' }
+    : { mimeType: 'video/mp4;codecs=avc1.640033,mp4a.40.2', ext: 'mp4' };
 }
 
 export function isWebCodecsSupported(): boolean {
@@ -646,21 +629,14 @@ function yieldZeroDelayMacrotask(): Promise<void> {
 }
 
 export class VideoExportEngine {
-  private recorder: MediaRecorder | null = null;
-  private combinedStream: MediaStream | null = null;
-  private chunks: Blob[] = [];
   private byteCount = 0;
-  private startedWallMs = 0;
-  private startedAudioSec = 0;
   private config: VideoExportConfig = { ...DEFAULT_VIDEO_EXPORT_CONFIG };
   private ttsConfig: OfflineTtsConfig = { ...DEFAULT_OFFLINE_TTS_CONFIG };
   private codecInfo = selectSupportedCodec();
-  private savedAudioSettings: AudioSettings | null = null;
   private lastDurationSec = 0;
   private lastDriftMs = 0;
   private lastVideoTracks = 0;
   private lastAudioTracks = 0;
-  private restoreViewportCb?: () => void;
 
   // Offline WebGL + GPU HUD + WebCodecs export state
   private offlineCanvas: HTMLCanvasElement | null = null;
@@ -674,20 +650,49 @@ export class VideoExportEngine {
   private offlineStageProgressPct = 0;
   private offlineCodecLabel = '';
   private offlinePhaseLabel = 'Sẵn sàng';
-  private activeModeUsed: VideoExportMode = 'offline_webcodecs';
-  private keepAliveOsc: OscillatorNode | null = null;
-  private keepAliveGain: GainNode | null = null;
-  private autoStopTimer: number | null = null;
-  private mediaProgressTimer: number | null = null;
-  private onLiveProgressCb?: (status: VideoExportStatus) => void;
-  private mediaDirectorRef?: AudioDirector;
+  private currentStage = 'SẴN_SÀNG';
+  private lastError: string | null = null;
+  private lastErrorStage: string | null = null;
+  private exportLogs: VideoExportLogEntry[] = [];
+  private exportLogSeq = 1;
+
+  private logExport(level: VideoExportLogEntry['level'], stage: string, message: string) {
+    const now = new Date();
+    const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    this.exportLogs.push({
+      id: this.exportLogSeq++,
+      timeLabel,
+      level,
+      stage,
+      message,
+    });
+    if (this.exportLogs.length > 80) {
+      this.exportLogs.splice(0, this.exportLogs.length - 80);
+    }
+    if (level === 'error') {
+      this.lastError = message;
+      this.lastErrorStage = stage;
+    }
+  }
+
+  public clearExportLogs() {
+    this.exportLogs = [];
+    this.lastError = null;
+    this.lastErrorStage = null;
+  }
 
   public getConfig(): VideoExportConfig {
-    return { ...this.config };
+    return { ...this.config, exportMode: 'offline_webcodecs' };
   }
 
   public updateConfig(patch: Partial<VideoExportConfig>) {
-    this.config = { ...this.config, ...patch };
+    this.config = {
+      ...this.config,
+      ...patch,
+      exportMode: 'offline_webcodecs',
+      clipDurationSec: Math.min(7200, Math.max(1, patch.clipDurationSec ?? this.config.clipDurationSec)),
+    };
+    this.codecInfo = selectSupportedCodec(this.config.codec, this.config.container);
   }
 
   public getTtsConfig(): OfflineTtsConfig {
@@ -705,69 +710,42 @@ export class VideoExportEngine {
   }
 
   public isRecording(): boolean {
-    return this.offlineActive || Boolean(this.recorder && this.recorder.state === 'recording');
+    return this.offlineActive;
   }
 
-  public getStatus(director?: AudioDirector | null): VideoExportStatus {
-    const rec = this.isRecording();
-    let driftMs = this.lastDriftMs;
-    let durSec = this.lastDurationSec;
-
-    if (this.offlineActive) {
-      durSec = Number((this.offlineFramesDone / Math.max(1, this.config.fps)).toFixed(1));
-      driftMs = 0;
-    } else if (rec) {
-      const wallElapsedMs = performance.now() - this.startedWallMs;
-      durSec = Math.round(wallElapsedMs / 1000);
-      this.lastDurationSec = durSec;
-      const ctx = director?.mixer.ctx;
-      if (ctx && ctx.state === 'running') {
-        const audioElapsedMs = (ctx.currentTime - this.startedAudioSec) * 1000;
-        driftMs = Number((audioElapsedMs - wallElapsedMs).toFixed(1));
-        this.lastDriftMs = driftMs;
-      }
-    }
+  public getStatus(_director?: AudioDirector | null): VideoExportStatus {
+    const rec = this.offlineActive;
+    const durSec = rec ? Number((this.offlineFramesDone / Math.max(1, this.config.fps)).toFixed(1)) : this.lastDurationSec;
+    const driftMs = rec ? 0 : this.lastDriftMs;
 
     const totalSec = Math.max(1, this.config.clipDurationSec);
-    const totalFrames = this.offlineActive
-      ? this.offlineFramesTotal
-      : Math.max(1, Math.round(totalSec * this.config.fps));
-    const progressPct = this.offlineActive
-      ? Math.max(0, Math.min(99, Math.round(this.offlineStageProgressPct)))
-      : rec
-        ? Math.min(100, Math.round((durSec / totalSec) * 100))
-        : 0;
+    const totalFrames = rec ? this.offlineFramesTotal : Math.max(1, Math.round(totalSec * this.config.fps));
+    const progressPct = rec ? Math.max(0, Math.min(99, Math.round(this.offlineStageProgressPct))) : 0;
 
     return {
       isRecording: rec,
       durationSec: durSec,
       avDriftMs: driftMs,
-      codec: this.offlineActive && this.offlineCodecLabel ? this.offlineCodecLabel : this.codecInfo.mimeType,
-      videoTracks: this.offlineActive
-        ? 1
-        : this.combinedStream
-          ? this.combinedStream.getVideoTracks().length
-          : this.lastVideoTracks,
-      audioTracks: this.offlineActive
+      codec: this.offlineCodecLabel || this.codecInfo.mimeType,
+      videoTracks: rec ? 1 : this.lastVideoTracks,
+      audioTracks: rec
         ? this.config.audioMode !== 'silent' || this.ttsConfig.enabled
           ? 1
           : 0
-        : this.combinedStream
-          ? this.combinedStream.getAudioTracks().length
-          : this.lastAudioTracks,
+        : this.lastAudioTracks,
       resolutionLabel: RESOLUTION_DIMENSIONS[this.config.resolution].label,
       targetFps: this.config.fps,
       estimatedSizeMb: Number((this.byteCount / (1024 * 1024)).toFixed(2)),
-      modeUsed: this.offlineActive ? 'offline_webcodecs' : this.activeModeUsed,
+      modeUsed: 'offline_webcodecs',
       progressPct,
-      framesEncoded: this.offlineActive ? this.offlineFramesDone : Math.round(durSec * this.config.fps),
+      framesEncoded: rec ? this.offlineFramesDone : 0,
       totalFrames,
-      phaseLabel: this.offlineActive
-        ? this.offlinePhaseLabel
-        : rec
-          ? `Đang quay thực tế ${formatClockTime(durSec)} / ${formatClockTime(totalSec)} (Game + BLV + Thoại)`
-          : 'Sẵn sàng',
+      phaseLabel: rec ? this.offlinePhaseLabel : this.lastError ? `Lỗi tại ${this.lastErrorStage || 'kết xuất'}` : 'Sẵn sàng',
       webCodecsSupported: isWebCodecsSupported(),
+      currentStage: this.currentStage,
+      lastError: this.lastError,
+      lastErrorStage: this.lastErrorStage,
+      logs: this.exportLogs.slice(-40),
     };
   }
 
@@ -1944,11 +1922,12 @@ export class VideoExportEngine {
       const bankStartIdx = lowerBoundTime(bankSorted, windowStartSec);
       const bankEndIdx = lowerBoundTime(bankSorted, windowEndSec - 0.015);
       const bankSpan = Math.max(0, bankEndIdx - bankStartIdx);
-      const maxWindowBank = Math.max(1200, Math.round(windowDurSec * 48));
+      const maxWindowBank = Math.max(260, Math.round(windowDurSec * 22));
       const bankStride = bankSpan > maxWindowBank ? Math.ceil(bankSpan / maxWindowBank) : 1;
       const lastBankByAsset = new Map<string, number>();
       let scheduledBank = 0;
       for (let i = bankStartIdx; i < bankEndIdx; i++) {
+        if (scheduledBank >= maxWindowBank) break;
         const s = bankSorted[i];
         const isPrioritySample =
           s.assetId.startsWith('flight_') ||
@@ -1960,31 +1939,39 @@ export class VideoExportEngine {
           s.assetId.startsWith('boss_') ||
           s.assetId.startsWith('cine_');
         if (!isPrioritySample && bankStride > 1 && (i - bankStartIdx) % bankStride !== 0) continue;
-        if (!isPrioritySample && scheduledBank >= maxWindowBank) continue;
+        if (isPrioritySample && bankSpan > maxWindowBank * 2 && (i - bankStartIdx) % Math.max(1, Math.floor(bankStride * 0.5)) !== 0) {
+          continue;
+        }
         const t0 = s.timeSec - windowStartSec;
-        if (t0 < 0 || t0 >= windowDurSec - 0.015) continue;
+        if (!Number.isFinite(t0) || t0 < 0 || t0 >= windowDurSec - 0.015) continue;
         const prevT = lastBankByAsset.get(s.assetId) ?? -1;
-        if (t0 - prevT < 0.028) continue;
+        if (t0 - prevT < 0.032) continue;
         const buf = bank.getCachedBuffer(s.assetId);
-        if (!buf) continue;
+        if (!buf || !Number.isFinite(buf.duration) || buf.duration <= 0.005) continue;
         lastBankByAsset.set(s.assetId, t0);
         scheduledBank++;
-        const src = offlineCtx.createBufferSource();
-        src.buffer = buf;
-        src.playbackRate.setValueAtTime(Math.max(0.4, Math.min(2.2, s.rate || 1.0)), t0);
-        const g = offlineCtx.createGain();
-        g.gain.setValueAtTime(Math.max(0.01, Math.min(0.92, s.gain * sfxLevel * (isPrioritySample ? 1.15 : 1.0))), t0);
-        if (s.filterCutoffHz) {
-          const fl = offlineCtx.createBiquadFilter();
-          fl.type = s.filterType ?? 'lowpass';
-          fl.frequency.setValueAtTime(Math.max(60, Math.min(18000, s.filterCutoffHz)), t0);
-          src.connect(fl).connect(g).connect(sfxBus);
-        } else {
-          src.connect(g).connect(sfxBus);
-        }
-        src.start(t0);
-        if (buf.duration > 1.8) {
-          src.stop(Math.min(windowDurSec, t0 + 1.8));
+        try {
+          const src = offlineCtx.createBufferSource();
+          src.buffer = buf;
+          const safeRate = Number.isFinite(s.rate) ? Math.max(0.4, Math.min(2.2, s.rate)) : 1.0;
+          const safeGain = Number.isFinite(s.gain) ? Math.max(0.01, Math.min(0.92, s.gain * sfxLevel * (isPrioritySample ? 1.15 : 1.0))) : 0.25;
+          src.playbackRate.setValueAtTime(safeRate, t0);
+          const g = offlineCtx.createGain();
+          g.gain.setValueAtTime(safeGain, t0);
+          if (s.filterCutoffHz && Number.isFinite(s.filterCutoffHz)) {
+            const fl = offlineCtx.createBiquadFilter();
+            fl.type = s.filterType ?? 'lowpass';
+            fl.frequency.setValueAtTime(Math.max(60, Math.min(18000, s.filterCutoffHz)), t0);
+            src.connect(fl).connect(g).connect(sfxBus);
+          } else {
+            src.connect(g).connect(sfxBus);
+          }
+          src.start(t0);
+          if (buf.duration > 1.8) {
+            src.stop(Math.max(t0 + 0.01, Math.min(windowDurSec, t0 + 1.8)));
+          }
+        } catch {
+          // Skip malformed bank sample without aborting audio mix
         }
       }
 
@@ -1994,14 +1981,15 @@ export class VideoExportEngine {
       const lastDomainTime = new Map<string, number>();
 
       // 2B. All 6 AudioDirector Domains (weapon, movement, boss, legion, ui, skill)
-      // Preserve ALL priority movement/boss/ui/skill events and evenly decimate excess background events (never cut the tail!)
+      // Hard cap prevents 30k-80k OfflineAudioContext node OOM/timeouts during large wars while preserving full timeline coverage.
       const dirStartIdx = lowerBoundTime(dirSorted, windowStartSec);
       const dirEndIdx = lowerBoundTime(dirSorted, windowEndSec - 0.015);
       const dirSpan = Math.max(0, dirEndIdx - dirStartIdx);
-      const maxWindowDir = Math.max(2400, Math.round(windowDurSec * 90));
+      const maxWindowDir = Math.max(420, Math.round(windowDurSec * 36));
       const dirStride = dirSpan > maxWindowDir ? Math.ceil(dirSpan / maxWindowDir) : 1;
       let scheduledDir = 0;
       for (let i = dirStartIdx; i < dirEndIdx; i++) {
+        if (scheduledDir >= maxWindowDir) break;
         const ev = dirSorted[i];
         const isPriorityDir =
           ev.domain === 'movement' ||
@@ -2010,17 +1998,20 @@ export class VideoExportEngine {
           ev.domain === 'skill' ||
           ev.action === 'highspeed_rush';
         if (!isPriorityDir && dirStride > 1 && (i - dirStartIdx) % dirStride !== 0) continue;
-        if (!isPriorityDir && scheduledDir >= maxWindowDir) continue;
+        if (isPriorityDir && dirSpan > maxWindowDir * 2 && (i - dirStartIdx) % Math.max(1, Math.floor(dirStride * 0.5)) !== 0) {
+          continue;
+        }
         const t0 = ev.timeSec - windowStartSec;
-        if (t0 < 0 || t0 >= windowDurSec - 0.015) continue;
-        const minGap = ev.domain === 'boss' || ev.domain === 'ui' || ev.domain === 'skill' || ev.domain === 'movement' ? 0.015 : 0.026;
+        if (!Number.isFinite(t0) || t0 < 0 || t0 >= windowDurSec - 0.015) continue;
+        const minGap = ev.domain === 'boss' || ev.domain === 'ui' || ev.domain === 'skill' || ev.domain === 'movement' ? 0.03 : 0.045;
         const dedupeKey = `${ev.domain}:${ev.skillId || ev.slot || ev.action}`;
         const lastT = lastDomainTime.get(dedupeKey) ?? -1;
         if (t0 - lastT < minGap) continue;
         lastDomainTime.set(dedupeKey, t0);
         scheduledDir++;
         const { node: out, gainScale } = makeSpatialTarget(ev.timeSec, ev.worldPos, sfxBus);
-        const amp = Math.min(0.88, sfxLevel * ev.intensity * gainScale);
+        const rawIntensity = Number.isFinite(ev.intensity) ? ev.intensity : 0.6;
+        const amp = Math.max(0.01, Math.min(0.88, sfxLevel * rawIntensity * gainScale));
 
         if (ev.domain === 'weapon') {
           if (ev.action === 'highspeed_rush') {
@@ -2504,11 +2495,12 @@ export class VideoExportEngine {
       const cueStartIdx = lowerBoundTime(cuesSorted, windowStartSec);
       const cueEndIdx = lowerBoundTime(cuesSorted, windowEndSec - 0.015);
       const cueSpan = Math.max(0, cueEndIdx - cueStartIdx);
-      const maxWindowCues = Math.max(1200, Math.round(windowDurSec * 40));
+      const maxWindowCues = Math.max(200, Math.round(windowDurSec * 18));
       const cueStride = cueSpan > maxWindowCues ? Math.ceil(cueSpan / maxWindowCues) : 1;
       let scheduledCues = 0;
       let lastCueT = -1;
       for (let i = cueStartIdx; i < cueEndIdx; i++) {
+        if (scheduledCues >= maxWindowCues) break;
         const cue = cuesSorted[i];
         const isPriorityCue =
           cue.kind === 'flight' ||
@@ -2520,9 +2512,11 @@ export class VideoExportEngine {
           cue.kind === 'roar' ||
           cue.kind === 'boss';
         if (!isPriorityCue && cueStride > 1 && (i - cueStartIdx) % cueStride !== 0) continue;
-        if (!isPriorityCue && scheduledCues >= maxWindowCues) continue;
+        if (isPriorityCue && cueSpan > maxWindowCues * 2 && (i - cueStartIdx) % Math.max(1, Math.floor(cueStride * 0.5)) !== 0) {
+          continue;
+        }
         const t0 = cue.timeSec - windowStartSec;
-        if (t0 < 0 || t0 >= windowDurSec - 0.015) continue;
+        if (!Number.isFinite(t0) || t0 < 0 || t0 >= windowDurSec - 0.015) continue;
         if (cue.kind === 'hit') {
           const b = Math.round(t0 * 25);
           if (coveredHitBuckets.has(b) || coveredHitBuckets.has(b - 1) || coveredHitBuckets.has(b + 1)) {
@@ -2535,14 +2529,15 @@ export class VideoExportEngine {
             continue;
           }
         }
-        if (!isPriorityCue && t0 - lastCueT < 0.025) {
+        if (!isPriorityCue && t0 - lastCueT < 0.032) {
           continue;
         }
         lastCueT = t0;
         scheduledCues++;
 
         const { node: spatialOut, gainScale } = makeSpatialTarget(cue.timeSec, cue.worldPos, sfxBus);
-        const ampBase = Math.min(0.84, sfxLevel * cue.intensity * gainScale);
+        const safeCueIntensity = Number.isFinite(cue.intensity) ? cue.intensity : 0.6;
+        const ampBase = Math.max(0.01, Math.min(0.84, sfxLevel * safeCueIntensity * gainScale));
 
         if (cue.kind === 'footstep') {
           const thud = offlineCtx.createOscillator();
@@ -2650,44 +2645,63 @@ export class VideoExportEngine {
 
     // 3. Direct TTS Speech Buffers + Automatic Music/SFX Ducking sliced cleanly for this audio window
     if (hasTts) {
-      scheduleTtsWithAutoDucking(
-        offlineCtx,
-        windowDurSec,
-        musicBus,
-        sfxBus,
-        voiceBus,
-        ttsSegments,
-        this.ttsConfig,
-        windowStartSec,
-        windowDurSec,
-      );
+      try {
+        scheduleTtsWithAutoDucking(
+          offlineCtx,
+          totalDurationSec,
+          musicBus,
+          sfxBus,
+          voiceBus,
+          ttsSegments,
+          this.ttsConfig,
+          windowStartSec,
+          windowDurSec,
+        );
+      } catch (ttsSchedErr) {
+        const msg = ttsSchedErr instanceof Error ? ttsSchedErr.message : String(ttsSchedErr);
+        this.logExport('warn', 'TRỘN_TTS_OFFLINE', `Bỏ qua đoạn lồng tiếng tại ${formatClockTime(windowStartSec)}: ${msg}`);
+      }
     }
 
-    return Promise.race([
-      offlineCtx.startRendering(),
-      new Promise<AudioBuffer | null>((resolve) =>
-        window.setTimeout(() => resolve(null), Math.max(90_000, Math.round(windowDurSec * 2500))),
-      ),
-    ]);
+    const renderTimeoutMs = Math.max(45_000, Math.round(windowDurSec * 2500));
+    let timeoutId: number | null = null;
+    try {
+      return await Promise.race([
+        offlineCtx.startRendering(),
+        new Promise<AudioBuffer>((_, reject) => {
+          timeoutId = window.setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `OfflineAudioContext.startRendering quá thời gian ${Math.round(renderTimeoutMs / 1000)}s ở đoạn ${formatClockTime(windowStartSec)}–${formatClockTime(windowEndSec)}.`,
+                ),
+              ),
+            renderTimeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    }
   }
 
   public startRecording(opts: OfflineExportCallbacks): boolean {
     if (this.isRecording()) return false;
 
-    // Offline WebCodecs + OPFS Muxer supports clips up to 2 hours (<= 7200s) using disk-backed writing
-    // and 60s chunked OfflineAudioContext. 3h+ ultra-long streams use live MediaRecorder.
-    if (
-      this.config.exportMode === 'offline_webcodecs' &&
-      this.config.clipDurationSec <= 7200 &&
-      isWebCodecsSupported() &&
-      opts.prepareOfflineFramePipeline
-    ) {
-      void this.runOfflineWebCodecsExport(opts);
-      return true;
+    if (!isWebCodecsSupported()) {
+      opts.onError(
+        'Trình duyệt không hỗ trợ WebCodecs để kết xuất video offline vẽ lại nội bộ. Vui lòng dùng Chrome/Edge phiên bản mới.',
+      );
+      return false;
     }
 
-    this.activeModeUsed = 'mediarecorder_fallback';
-    return this.startMediaRecorderFallback(opts);
+    if (!opts.prepareOfflineFramePipeline) {
+      opts.onError('Chưa sẵn sàng bộ vẽ khung hình offline nội bộ.');
+      return false;
+    }
+
+    void this.runOfflineWebCodecsExport(opts);
+    return true;
   }
 
   private async runOfflineWebCodecsExport(opts: OfflineExportCallbacks) {
@@ -2722,8 +2736,15 @@ export class VideoExportEngine {
     this.offlineFramesTotal = totalFrames;
     this.offlineStageProgressPct = 1;
     this.byteCount = 0;
-    this.activeModeUsed = 'offline_webcodecs';
+    this.lastError = null;
+    this.lastErrorStage = null;
+    this.currentStage = 'KIỂM_TRA_WEBCODECS';
     this.offlinePhaseLabel = 'Đang kiểm tra phần cứng WebCodecs...';
+    this.logExport(
+      'info',
+      this.currentStage,
+      `Bắt đầu xuất ${dim.label} @ ${fps}fps · ${Math.round(bitrateBps / 1_000_000)}Mbps · ${this.config.clipDurationSec}s · ${this.config.container.toUpperCase()} · âm thanh=${this.config.audioMode} · TTS=${this.ttsConfig.enabled ? this.ttsConfig.provider : 'tắt'}`,
+    );
     opts.onProgress?.(this.getStatus(opts.director));
 
     const resolvedVideo = await resolveBestWebCodecsVideo(
@@ -2737,11 +2758,12 @@ export class VideoExportEngine {
 
     if (!resolvedVideo) {
       this.offlineActive = false;
-      this.activeModeUsed = 'mediarecorder_fallback';
-      const ok = this.startMediaRecorderFallback(opts);
-      if (!ok) {
-        opts.onError('Trình duyệt không hỗ trợ cấu hình WebCodecs hoặc MediaRecorder khả dụng.');
-      }
+      this.offlineStageProgressPct = 0;
+      const errText =
+        'GPU/trình duyệt không hỗ trợ cấu hình WebCodecs ở độ phân giải hoặc FPS này. Vui lòng giảm độ phân giải/FPS hoặc đổi sang H.264/VP9.';
+      this.logExport('error', 'KIỂM_TRA_WEBCODECS', errText);
+      opts.onProgress?.(this.getStatus(opts.director));
+      opts.onError(errText);
       return;
     }
 
@@ -2794,7 +2816,10 @@ export class VideoExportEngine {
                 { perLineTimeoutMs: 7500, tolerateErrors: true },
               );
               ttsSegments = ttsRes.segments;
+              this.logExport('info', 'NẠP_TTS', `Đã tổng hợp ${ttsSegments.length} đoạn thoại ban đầu (${(ttsRes.totalBytes / 1024).toFixed(1)} KB).`);
             } catch (ttsErr) {
+              const msg = ttsErr instanceof Error ? ttsErr.message : String(ttsErr);
+              this.logExport('warn', 'NẠP_TTS', `Lỗi tổng hợp TTS ban đầu (vẫn tiếp tục bằng âm thanh game): ${msg}`);
               console.warn('[VideoExportEngine] Pre-export TTS warning (continuing with game audio):', ttsErr);
             }
           })()
@@ -2815,8 +2840,8 @@ export class VideoExportEngine {
     const wantsAudio = this.config.audioMode !== 'silent' || ttsSegments.length > 0;
     let resolvedAudio = wantsAudio ? await resolveSupportedAudioCodec(useContainer) : null;
 
-    // Never silently export a video-only file when audio was requested.
-    // Fallback cleanly: MP4 (AAC) -> WebM (VP9/AV1/VP8 + Opus) -> MediaRecorder (+ fix-webm-duration)
+    // Never silently export a video-only file or switch to screen capture when audio was requested.
+    // Fallback strictly within offline WebCodecs: MP4 (AAC) -> WebM (VP9/AV1/VP8 + Opus).
     if (wantsAudio && !resolvedAudio && useContainer === 'mp4') {
       const webmAudio = await resolveSupportedAudioCodec('webm');
       if (webmAudio) {
@@ -2828,7 +2853,7 @@ export class VideoExportEngine {
           activeVideo = { ...webmVideo, container: 'webm' };
           useContainer = 'webm';
           resolvedAudio = webmAudio;
-          this.offlinePhaseLabel = 'Trình duyệt thiếu AAC cho MP4 — tự chuyển sang WebM + Opus để giữ nguyên âm thanh!';
+          this.offlinePhaseLabel = 'Trình duyệt thiếu AAC cho MP4 — tự chuyển sang WebM + Opus (vẫn kết xuất Offline)!';
           opts.onProgress?.(this.getStatus(opts.director));
         }
       }
@@ -2836,11 +2861,9 @@ export class VideoExportEngine {
 
     if (wantsAudio && !resolvedAudio) {
       this.offlineActive = false;
-      this.activeModeUsed = 'mediarecorder_fallback';
-      const fallbackOk = this.startMediaRecorderFallback(opts);
-      if (!fallbackOk) {
-        opts.onError('Trình duyệt không hỗ trợ bộ mã hóa âm thanh cho video xuất offline.');
-      }
+      this.offlineStageProgressPct = 0;
+      opts.onProgress?.(this.getStatus(opts.director));
+      opts.onError('Trình duyệt không hỗ trợ bộ mã hóa âm thanh AAC/Opus cho kết xuất video offline.');
       return;
     }
 
@@ -2883,7 +2906,9 @@ export class VideoExportEngine {
         opfsSession = await openOpfsTempWritable(filename);
       }
       if (this.config.clipDurationSec > 900 && !opfsSession) {
-        throw new Error('Trình duyệt không mở được bộ nhớ đĩa OPFS cho video trên 15 phút — tự chuyển MediaRecorder.');
+        throw new Error(
+          'Trình duyệt không mở được bộ nhớ đĩa OPFS để kết xuất offline video trên 15 phút. Hãy giảm thời lượng hoặc kiểm tra dung lượng trống.',
+        );
       }
 
       const mp4Collector =
@@ -2924,16 +2949,12 @@ export class VideoExportEngine {
                   sampleRate: audioSampleRate,
                 }
               : undefined,
-            fastStart:
-              this.config.clipDurationSec > 900
-                ? 'fragmented'
-                : useDiskOrPaged
-                  ? {
-                      expectedVideoChunks: totalFrames + 512,
-                      expectedAudioChunks: resolvedAudio ? Math.ceil(this.config.clipDurationSec * 65) + 1024 : 0,
-                    }
-                  : 'in-memory',
-            minFragmentDuration: this.config.clipDurationSec > 900 ? 2 : undefined,
+            fastStart: useDiskOrPaged
+              ? {
+                  expectedVideoChunks: totalFrames + 1024,
+                  expectedAudioChunks: resolvedAudio ? Math.ceil(this.config.clipDurationSec * 80) + 2048 : 0,
+                }
+              : 'in-memory',
           })
         : null;
 
@@ -2965,11 +2986,23 @@ export class VideoExportEngine {
         for (const w of copy) w();
       };
 
+      this.currentStage = 'VẼ_&_MÃ_HÓA_VIDEO';
+      this.logExport(
+        'info',
+        'KHỞI_TẠO_MUXER',
+        `Codec video=${activeVideo.codecString} (${activeVideo.hardwareAcceleration}) · audio=${resolvedAudio ? `${resolvedAudio.codecString}@${audioSampleRate}Hz` : 'tắt'} · storage=${opfsSession ? 'OPFS' : mp4Collector || webmCollector ? 'Paged-RAM' : 'RAM'}`,
+      );
+
       videoEncoder = new VideoEncoder({
         output: (chunk, meta) => {
-          this.byteCount += chunk.byteLength;
-          if (mp4Muxer) mp4Muxer.addVideoChunk(chunk, meta);
-          else if (webmMuxer) webmMuxer.addVideoChunk(chunk, meta);
+          try {
+            this.byteCount += chunk.byteLength;
+            if (mp4Muxer) mp4Muxer.addVideoChunk(chunk, meta);
+            else if (webmMuxer) webmMuxer.addVideoChunk(chunk, meta);
+          } catch (muxErr) {
+            encoderFailure = muxErr instanceof Error ? muxErr : new Error(String(muxErr));
+            notifyDequeue();
+          }
         },
         error: (err) => {
           encoderFailure = err instanceof Error ? err : new Error(String(err));
@@ -3017,10 +3050,15 @@ export class VideoExportEngine {
       const codecUpper = activeVideo.family.toUpperCase();
 
       for (let i = 0; i < totalFrames; i++) {
-        if (this.offlineStopRequested || encoderFailure) break;
+        if (this.offlineStopRequested || encoderFailure || videoEncoder.state === 'closed') break;
 
         // Adaptive backpressure pipeline: prevents GPU VRAM overflow on 4K/8K while keeping hardware NVENC/QSV busy
-        while (videoEncoder.encodeQueueSize > maxQueueDepth && !this.offlineStopRequested && !encoderFailure) {
+        while (
+          videoEncoder.state === 'configured' &&
+          videoEncoder.encodeQueueSize > maxQueueDepth &&
+          !this.offlineStopRequested &&
+          !encoderFailure
+        ) {
           await new Promise<void>((resolve) => {
             let settled = false;
             const waiter = () => {
@@ -3077,6 +3115,7 @@ export class VideoExportEngine {
           frameSource = compCanvas;
         }
 
+        if (videoEncoder.state !== 'configured' || encoderFailure) break;
         // Direct GPU VideoFrame (zero Canvas 2D copy when canZeroCopyGpu is active)
         const frame = new VideoFrame(frameSource, {
           timestamp: timestampUs,
@@ -3102,6 +3141,14 @@ export class VideoExportEngine {
       }
 
       if (encoderFailure) throw encoderFailure;
+      if (this.offlineStopRequested) {
+        throw new Error('Đã hủy quá trình kết xuất video offline.');
+      }
+      if (videoEncoder.state === 'closed' && renderedFrames < totalFrames) {
+        throw new Error(
+          `VideoEncoder đã tự đóng sớm tại frame ${renderedFrames}/${totalFrames} (có thể GPU hết VRAM ở ${dim.label}).`,
+        );
+      }
 
       // Detach GPU HUD overlay canvas immediately once video frame pass finishes
       pipelineSession.setOfflineHudOverlayCanvas?.(null);
@@ -3115,17 +3162,32 @@ export class VideoExportEngine {
       const renderedSec = renderedFrames / fps;
 
       // Required finalize order step 1: videoEncoder.flush() -> close() (with safety timeout)
+      this.currentStage = 'XẢ_BỘ_ĐỆM_VIDEO';
       this.offlineStageProgressPct = 83;
       this.offlinePhaseLabel = 'Đang xả bộ đệm GPU VideoEncoder (83%)...';
       opts.onProgress?.(this.getStatus(opts.director));
+      let flushTimeoutId: number | null = null;
       await Promise.race([
         videoEncoder.flush(),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 12_000)),
-      ]);
+        new Promise<void>((_, reject) => {
+          flushTimeoutId = window.setTimeout(
+            () => reject(new Error('Bộ mã hóa GPU VideoEncoder quá thời gian phản hồi khi xả bộ đệm.')),
+            30_000,
+          );
+        }),
+      ]).finally(() => {
+        if (flushTimeoutId !== null) window.clearTimeout(flushTimeoutId);
+      });
+      if (encoderFailure) throw encoderFailure;
       videoEncoder.removeEventListener('dequeue', notifyDequeue);
       videoEncoder.close();
       videoEncoder = null;
       this.offlineStageProgressPct = 86;
+      this.logExport(
+        'info',
+        'XẢ_BỘ_ĐỆM_VIDEO',
+        `Xong video ${renderedFrames}/${totalFrames} frames (${(this.byteCount / (1024 * 1024)).toFixed(1)} MB). Sự kiện âm thanh: ${directorEvents.length} dir, ${bankSamples.length} bank, ${cues.length} cue.`,
+      );
 
       // Ensure any real bankSamples triggered during the clip that aren't in RAM yet get decoded from cache before audio mix
       if (bankSamples.length > 0 && needsSfxMusicBank) {
@@ -3197,27 +3259,43 @@ export class VideoExportEngine {
             ]);
             if (autoRes && autoRes.segments.length > 0) {
               ttsSegments = ttsSegments.length > 0 ? [...ttsSegments, ...autoRes.segments] : autoRes.segments;
+              this.logExport('info', 'TỔNG_HỢP_BLV_TTS', `Đã lồng thêm ${autoRes.segments.length} đoạn bình luận tự động.`);
+            } else {
+              this.logExport('warn', 'TỔNG_HỢP_BLV_TTS', 'Bình luận tự động hết thời gian chờ hoặc rỗng — tiếp tục trộn âm thanh game.');
             }
           } catch (autoErr) {
+            const msg = autoErr instanceof Error ? autoErr.message : String(autoErr);
+            this.logExport('warn', 'TỔNG_HỢP_BLV_TTS', `Bỏ qua bình luận tự động: ${msg}`);
             console.warn('[VideoExportEngine] Auto telemetry commentary skipped:', autoErr);
           }
         }
       }
 
-      // Required finalize order step 2: render & encode ALL audio (60s chunks for >90s to cap RAM ~21MB) -> flush -> close
+      if (this.offlineStopRequested) {
+        throw new Error('Đã hủy quá trình kết xuất video offline.');
+      }
+
+      // Required finalize order step 2: render & encode ALL audio (20s chunks for >30s to cap RAM & OfflineAudioContext nodes) -> flush -> close
+      this.currentStage = 'TRỘN_&_MÃ_HÓA_ÂM_THANH';
       this.offlineStageProgressPct = 91;
       if (resolvedAudio && renderedFrames > 0) {
         let audioEncoderError: Error | null = null;
         let encodedAudioChunks = 0;
         audioEncoder = new AudioEncoder({
           output: (chunk, meta) => {
-            this.byteCount += chunk.byteLength;
-            encodedAudioChunks++;
-            if (mp4Muxer) mp4Muxer.addAudioChunk(chunk, meta);
-            else if (webmMuxer) webmMuxer.addAudioChunk(chunk, meta);
+            try {
+              this.byteCount += chunk.byteLength;
+              encodedAudioChunks++;
+              if (mp4Muxer) mp4Muxer.addAudioChunk(chunk, meta);
+              else if (webmMuxer) webmMuxer.addAudioChunk(chunk, meta);
+            } catch (muxErr) {
+              audioEncoderError = muxErr instanceof Error ? muxErr : new Error(String(muxErr));
+              this.logExport('error', 'ĐÓNG_GÓI_CHUNK_ÂM_THANH', audioEncoderError.message);
+            }
           },
           error: (err) => {
             audioEncoderError = err instanceof Error ? err : new Error(String(err));
+            this.logExport('error', 'MÃ_HÓA_ÂM_THANH', audioEncoderError.message);
             console.warn('[VideoExportEngine] AudioEncoder error:', audioEncoderError);
           },
         });
@@ -3229,17 +3307,18 @@ export class VideoExportEngine {
         });
 
         const totalAudioFrames = Math.max(2048, Math.round(renderedSec * audioSampleRate));
-        const windowFrameCap = renderedSec > 90 ? Math.round(60 * audioSampleRate) : totalAudioFrames;
+        const windowFrameCap = renderedSec > 30 ? Math.round(20 * audioSampleRate) : totalAudioFrames;
         const totalWindows = Math.max(1, Math.ceil(totalAudioFrames / windowFrameCap));
         const chunkFrames = 4096;
 
         for (let winIdx = 0; winIdx < totalWindows; winIdx++) {
-          if (this.offlineStopRequested || audioEncoderError) break;
+          if (this.offlineStopRequested || audioEncoderError || audioEncoder.state !== 'configured') break;
           const startSample = winIdx * windowFrameCap;
           const winFrames = Math.min(windowFrameCap, totalAudioFrames - startSample);
           const winStartSec = startSample / audioSampleRate;
           const winDurSec = winFrames / audioSampleRate;
 
+          this.currentStage = `TRỘN_ÂM_THANH_${winIdx + 1}/${totalWindows}`;
           this.offlineStageProgressPct = 91 + (winIdx / Math.max(1, totalWindows)) * 6;
           this.offlinePhaseLabel =
             totalWindows > 1
@@ -3266,18 +3345,24 @@ export class VideoExportEngine {
             throw new Error(`Không dựng được bộ đệm âm thanh OfflineAudioContext ở đoạn ${winIdx + 1}/${totalWindows}.`);
           }
 
+          this.currentStage = `MÃ_HÓA_ÂM_THANH_${winIdx + 1}/${totalWindows}`;
           const ch0 = audioBuf.getChannelData(0);
           const ch1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : ch0;
           const maxEncodeLen = Math.min(winFrames, audioBuf.length);
           for (let offset = 0; offset < maxEncodeLen; offset += chunkFrames) {
-            if (audioEncoderError) break;
+            if (this.offlineStopRequested || audioEncoderError || audioEncoder.state !== 'configured') break;
             if (audioEncoder.encodeQueueSize > 16) {
               await yieldZeroDelayMacrotask();
             }
+            if (audioEncoder.state !== 'configured' || audioEncoderError) break;
             const count = Math.min(chunkFrames, maxEncodeLen - offset);
             const planar = new Float32Array(count * 2);
-            planar.set(ch0.subarray(offset, offset + count), 0);
-            planar.set(ch1.subarray(offset, offset + count), count);
+            for (let k = 0; k < count; k++) {
+              const s0 = ch0[offset + k];
+              const s1 = ch1[offset + k];
+              planar[k] = Number.isFinite(s0) ? Math.max(-1, Math.min(1, s0)) : 0;
+              planar[count + k] = Number.isFinite(s1) ? Math.max(-1, Math.min(1, s1)) : 0;
+            }
             const audioTsUs = Math.round(((startSample + offset) / audioSampleRate) * 1_000_000);
             const aData = new AudioData({
               format: 'f32-planar',
@@ -3296,11 +3381,22 @@ export class VideoExportEngine {
           }
         }
 
-        await Promise.race([
-          audioEncoder.flush(),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 20_000)),
-        ]);
-        audioEncoder.close();
+        if (this.offlineStopRequested) {
+          throw new Error('Đã hủy quá trình kết xuất video offline.');
+        }
+
+        this.currentStage = 'XẢ_BỘ_ĐỆM_ÂM_THANH';
+        if (audioEncoder.state === 'configured' && !audioEncoderError) {
+          await Promise.race([
+            audioEncoder.flush(),
+            new Promise<void>((_, reject) =>
+              window.setTimeout(() => reject(new Error('AudioEncoder.flush quá thời gian 20s.')), 20_000),
+            ),
+          ]);
+        }
+        if (audioEncoder.state !== 'closed') {
+          audioEncoder.close();
+        }
         audioEncoder = null;
 
         if (audioEncoderError) {
@@ -3309,9 +3405,11 @@ export class VideoExportEngine {
         if (encodedAudioChunks === 0) {
           throw new Error('Bộ mã hóa âm thanh không tạo được gói dữ liệu nào.');
         }
+        this.logExport('info', 'XẢ_BỘ_ĐỆM_ÂM_THANH', `Đã mã hóa xong ${encodedAudioChunks} gói âm thanh ${resolvedAudio.codecString}.`);
       }
 
       // Required finalize order step 3: muxer.finalize() -> commit OPFS stream if active -> get File/Blob
+      this.currentStage = 'ĐÓNG_GÓI_MP4_WEBM';
       this.offlineStageProgressPct = 98;
       this.offlinePhaseLabel = 'Đang đóng gói hoàn tất tệp & kích hoạt tải xuống...';
       opts.onProgress?.(this.getStatus(opts.director));
@@ -3346,6 +3444,12 @@ export class VideoExportEngine {
       this.lastDurationSec = Number(renderedSec.toFixed(1));
       this.lastDriftMs = 0;
       this.offlineStageProgressPct = 100;
+      this.currentStage = 'HOÀN_TẤT';
+      this.logExport(
+        'info',
+        'HOÀN_TẤT',
+        `Xuất thành công ${filename} (${(finalizedBlob.size / (1024 * 1024)).toFixed(2)} MB · ${renderedFrames} frames · ${renderedSec.toFixed(1)}s).`,
+      );
       const finalStatus = this.getStatus(opts.director);
       finalStatus.estimatedSizeMb = Number((finalizedBlob.size / (1024 * 1024)).toFixed(2));
       finalStatus.progressPct = 100;
@@ -3359,10 +3463,14 @@ export class VideoExportEngine {
       pipelineSession = null;
       opts.onFinished(finalizedBlob, filename, finalStatus);
     } catch (err) {
+      const failedAtFrame = this.offlineFramesDone;
+      const failedPct = Math.round(this.offlineStageProgressPct);
+      const failedStage = this.currentStage;
       this.offlineActive = false;
       this.offlineStageProgressPct = 0;
       pipelineSession?.setOfflineHudOverlayCanvas?.(null);
       pipelineSession?.restorePipeline();
+      pipelineSession = null;
       if (opfsSession) {
         try {
           await opfsSession.writable.abort();
@@ -3372,14 +3480,16 @@ export class VideoExportEngine {
         opfsSession = null;
       }
       if (!this.offlineStopRequested) {
-        console.warn('[VideoExportEngine] WebCodecs offline export failed, falling back to MediaRecorder:', err);
-        this.activeModeUsed = 'mediarecorder_fallback';
-        const fallbackOk = this.startMediaRecorderFallback(opts);
-        if (!fallbackOk) {
-          opts.onError(err instanceof Error ? err.message : 'Lỗi kết xuất video offline WebCodecs.');
-        }
+        const detail = err instanceof Error ? `${err.name ? `${err.name}: ` : ''}${err.message}` : String(err);
+        const fullErr = `Kết xuất Offline bị dừng tại [${failedStage}] · frame ${failedAtFrame}/${totalFrames} (${failedPct}%): ${detail}`;
+        this.logExport('error', failedStage, fullErr);
+        console.error('[VideoExportEngine] Offline WebCodecs export failed (no screen-capture fallback):', err);
+        opts.onProgress?.(this.getStatus(opts.director));
+        opts.onError(fullErr);
       } else {
-        opts.onError('Đã hủy quá trình xuất video offline.');
+        this.logExport('warn', failedStage, `Đã hủy bởi người dùng tại frame ${failedAtFrame}/${totalFrames} (${failedPct}%).`);
+        opts.onProgress?.(this.getStatus(opts.director));
+        opts.onError('Đã hủy quá trình kết xuất video offline.');
       }
     } finally {
       try {
@@ -3406,244 +3516,25 @@ export class VideoExportEngine {
     }
   }
 
-  private startMediaRecorderFallback(opts: OfflineExportCallbacks): boolean {
-    if (typeof opts.canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
-      opts.onError('Trình duyệt không hỗ trợ captureStream / MediaRecorder.');
-      return false;
-    }
-
-    try {
-      if (this.config.audioMode !== 'silent') {
-        if (opts.director.isMuted()) {
-          opts.director.setMuted(false);
-        }
-        opts.director.unlock();
-        opts.director.music.update(0.05);
-      }
-
-      const ctx = opts.director.mixer.ensureContext(true) || opts.director.mixer.ctx;
-      if (ctx && ctx.state === 'suspended') {
-        void ctx.resume().catch(() => undefined);
-      }
-
-      const dim = RESOLUTION_DIMENSIONS[this.config.resolution];
-      if (opts.onApplyRenderSize && !opts.isSoftwareGl) {
-        this.restoreViewportCb = opts.onApplyRenderSize(dim.w, dim.h);
-      }
-
-      this.savedAudioSettings = opts.director.getSettings();
-      if (this.config.audioMode === 'sfx_music_only') {
-        opts.director.updateSettings({ dialogueVolume: 0 });
-      } else if (this.config.audioMode === 'voice_commentator_only') {
-        opts.director.updateSettings({ musicVolume: 0, environmentVolume: 0, sfxVolume: 0.15, combatVolume: 0.15 });
-      }
-
-      // Live real-time MediaRecorder capture at 4K/8K 60fps can starve Chrome's audio muxer;
-      // cap high-res real-time capture to 30fps so audio stays 100% intact across 1h–3h streams.
-      const fps = opts.isSoftwareGl || dim.w >= 2560 ? Math.min(30, this.config.fps) : Math.min(60, this.config.fps);
-      const videoStream = opts.canvas.captureStream(fps);
-      const videoTracks = videoStream.getVideoTracks();
-      const tracks: MediaStreamTrack[] = [...videoTracks];
-      let capturedAudioCount = 0;
-
-      if (this.config.audioMode !== 'silent') {
-        const audioStream = opts.director.mixer.getCaptureStream();
-        if (audioStream) {
-          audioStream.getAudioTracks().forEach((t) => {
-            t.enabled = true;
-            tracks.push(t);
-            capturedAudioCount++;
-          });
-        }
-        // Keep-alive sub-audible carrier (-53 dB @ 42 Hz, cleanly above the 32 Hz HPF & Chromium Opus DTX cutoff)
-        // injected directly into the limiter feed node so MediaRecorder never drops audio frames.
-        const activeCtx = opts.director.mixer.ctx;
-        const captureFeed = opts.director.mixer.getCaptureFeedNode();
-        if (activeCtx && captureFeed) {
-          try {
-            this.stopKeepAliveAudio();
-            const osc = activeCtx.createOscillator();
-            const g = activeCtx.createGain();
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(42, activeCtx.currentTime);
-            g.gain.setValueAtTime(0.0022, activeCtx.currentTime);
-            osc.connect(g).connect(captureFeed);
-            osc.start();
-            this.keepAliveOsc = osc;
-            this.keepAliveGain = g;
-          } catch {
-            // Ignore keep-alive error if context is locked
-          }
-        }
-      }
-
-      this.lastVideoTracks = videoTracks.length;
-      this.lastAudioTracks = capturedAudioCount;
-
-      const combined = new MediaStream(tracks);
-      this.combinedStream = combined;
-      this.codecInfo = selectSupportedCodec(this.config.codec);
-      this.chunks = [];
-      this.byteCount = 0;
-
-      let bps = Math.max(2_000_000, Math.min(60_000_000, this.config.bitrateMbps * 1_000_000));
-      if (this.config.clipDurationSec >= 7200) {
-        bps = Math.min(bps, 2_500_000);
-      } else if (this.config.clipDurationSec >= 3600) {
-        bps = Math.min(bps, 3_500_000);
-      } else if (this.config.clipDurationSec >= 1800) {
-        bps = Math.min(bps, 6_000_000);
-      }
-      const recorder = new MediaRecorder(combined, {
-        mimeType: this.codecInfo.mimeType,
-        videoBitsPerSecond: bps,
-        audioBitsPerSecond: this.config.clipDurationSec >= 3600 ? 128_000 : 192_000,
-      });
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          this.chunks.push(ev.data);
-          this.byteCount += ev.data.size;
-        }
-      };
-
-      recorder.onstop = async () => {
-        this.clearMediaTimers();
-        this.stopKeepAliveAudio();
-        const wallDurationMs = Math.max(200, performance.now() - this.startedWallMs);
-        const rawBlob = new Blob(this.chunks, { type: this.codecInfo.mimeType });
-        const blob =
-          this.codecInfo.ext === 'webm'
-            ? await fixWebmDuration(rawBlob, wallDurationMs)
-            : rawBlob;
-        const finalStatus = this.getStatus(opts.director);
-        finalStatus.isRecording = false;
-        finalStatus.progressPct = 100;
-        finalStatus.durationSec = Number((wallDurationMs / 1000).toFixed(1));
-        finalStatus.phaseLabel = 'Hoàn tất!';
-        finalStatus.estimatedSizeMb = Number((blob.size / (1024 * 1024)).toFixed(2));
-        this.chunks = [];
-
-        if (this.combinedStream) {
-          this.combinedStream.getVideoTracks().forEach((t) => t.stop());
-          this.combinedStream = null;
-        }
-        if (this.savedAudioSettings) {
-          opts.director.updateSettings(this.savedAudioSettings);
-          this.savedAudioSettings = null;
-        }
-        if (this.restoreViewportCb) {
-          this.restoreViewportCb();
-          this.restoreViewportCb = undefined;
-        }
-
-        const durTag =
-          this.config.clipDurationSec >= 3600
-            ? `${Math.round(this.config.clipDurationSec / 3600)}h`
-            : this.config.clipDurationSec >= 60
-              ? `${Math.round(this.config.clipDurationSec / 60)}m`
-              : `${this.config.clipDurationSec}s`;
-        const filename = `omega-realm-${this.config.resolution}-${fps}fps-${durTag}-${Date.now()}.${this.codecInfo.ext}`;
-        opts.onFinished(blob, filename, finalStatus);
-      };
-
-      this.startedWallMs = performance.now();
-      this.startedAudioSec = ctx?.currentTime ?? 0;
-      this.lastDurationSec = 0;
-      this.lastDriftMs = 0;
-      this.onLiveProgressCb = opts.onProgress;
-      this.mediaDirectorRef = opts.director;
-      this.recorder = recorder;
-
-      const beginMediaRecording = () => {
-        if (this.recorder !== recorder || recorder.state !== 'inactive') return;
-        this.startedWallMs = performance.now();
-        this.startedAudioSec = opts.director.mixer.ctx?.currentTime ?? 0;
-        // Exact auto-stop timer honoring requested clipDurationSec
-        this.clearMediaTimers();
-        const targetMs = Math.max(1000, Math.round(this.config.clipDurationSec * 1000));
-        this.autoStopTimer = window.setTimeout(() => {
-          if (this.recorder && this.recorder.state === 'recording') {
-            this.recorder.stop();
-          }
-        }, targetMs);
-        this.mediaProgressTimer = window.setInterval(() => {
-          if (this.recorder && this.recorder.state === 'recording' && this.onLiveProgressCb) {
-            this.onLiveProgressCb(this.getStatus(this.mediaDirectorRef));
-          }
-        }, 500);
-
-        recorder.start(1000);
-        opts.onProgress?.(this.getStatus(opts.director));
-      };
-
-      if (ctx && ctx.state === 'suspended') {
-        void Promise.race([
-          ctx.resume().catch(() => undefined),
-          new Promise<void>((r) => window.setTimeout(r, 450)),
-        ]).finally(beginMediaRecording);
-      } else {
-        beginMediaRecording();
-      }
-      return true;
-    } catch (err) {
-      this.clearMediaTimers();
-      this.stopKeepAliveAudio();
-      opts.onError(err instanceof Error ? err.message : 'Lỗi khởi tạo bộ ghi hình dự phòng.');
-      return false;
-    }
-  }
-
-  private clearMediaTimers() {
-    if (this.autoStopTimer !== null) {
-      window.clearTimeout(this.autoStopTimer);
-      this.autoStopTimer = null;
-    }
-    if (this.mediaProgressTimer !== null) {
-      window.clearInterval(this.mediaProgressTimer);
-      this.mediaProgressTimer = null;
-    }
-  }
-
-  private stopKeepAliveAudio() {
-    try {
-      this.keepAliveOsc?.stop();
-    } catch {
-      // Already stopped
-    }
-    try {
-      this.keepAliveOsc?.disconnect();
-      this.keepAliveGain?.disconnect();
-    } catch {
-      // Ignore disconnect errors
-    }
-    this.keepAliveOsc = null;
-    this.keepAliveGain = null;
-  }
-
   public stopRecording() {
-    this.clearMediaTimers();
     if (this.offlineActive) {
       this.offlineStopRequested = true;
-      return;
     }
-    if (this.recorder && this.recorder.state !== 'inactive') {
-      this.recorder.stop();
-    }
-    this.recorder = null;
   }
 
   public async runAvSyncProbe(
-    canvas: HTMLCanvasElement | null,
+    _canvas: HTMLCanvasElement | null,
     director: AudioDirector,
   ): Promise<AvSyncProbeReport> {
-    const codec = selectSupportedCodec(this.config.codec);
+    const codec = selectSupportedCodec(this.config.codec, this.config.container);
     const notes: string[] = [];
     const wcSupported = isWebCodecsSupported();
+    const hasOfflineAudio = typeof OfflineAudioContext !== 'undefined';
 
+    let probeRes: ResolvedWebCodecsVideo | null = null;
     if (wcSupported) {
       const dim = RESOLUTION_DIMENSIONS[this.config.resolution];
-      const probeRes = await resolveBestWebCodecsVideo(
+      probeRes = await resolveBestWebCodecsVideo(
         dim.w,
         dim.h,
         this.config.fps,
@@ -3653,99 +3544,47 @@ export class VideoExportEngine {
       );
       if (probeRes) {
         notes.push(
-          `WebCodecs Hardware sẵn sàng: ${probeRes.codecString} (${probeRes.hardwareAcceleration}) · Muxer ${probeRes.container.toUpperCase()} (${dim.label} @ ${this.config.fps} FPS).`,
+          `Kết xuất Offline WebCodecs sẵn sàng: ${probeRes.codecString} (${probeRes.hardwareAcceleration}) · Muxer ${probeRes.container.toUpperCase()} (${dim.label} @ ${this.config.fps} FPS).`,
         );
       } else {
-        notes.push('WebCodecs có sẵn nhưng codec hiện tại không khớp phần cứng, sẽ tự fallback sang codec khác hoặc MediaRecorder.');
+        notes.push(
+          'WebCodecs khả dụng nhưng cấu hình độ phân giải/FPS/codec hiện tại chưa được GPU hỗ trợ. Hãy thử giảm độ phân giải hoặc chọn H.264/VP9.',
+        );
       }
     } else {
-      notes.push('Trình duyệt không hỗ trợ WebCodecs — hệ thống sẽ tự động dự phòng sang MediaRecorder.');
+      notes.push('Trình duyệt không hỗ trợ WebCodecs — không thể kết xuất video offline (đã tắt hoàn toàn quay màn hình).');
     }
 
-    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
-      return {
-        probeTimestampIso: new Date().toISOString(),
-        hasVideoTrack: wcSupported,
-        hasAudioTrack: typeof OfflineAudioContext !== 'undefined',
-        audioContextState: director.mixer.ctx?.state || 'unavailable',
-        sampleRate: director.mixer.ctx?.sampleRate || 48000,
-        baseLatencyMs: 0,
-        measuredDriftMs: 0,
-        frameJitterMs: 0,
-        codecSelected: codec.mimeType,
-        status: wcSupported ? 'SYNC_OK' : 'UNSUPPORTED',
-        notes,
-      };
+    if (hasOfflineAudio) {
+      notes.push('OfflineAudioContext sẵn sàng trộn âm thanh chính xác theo từng khung hình (Drift = 0 ms).');
+    } else {
+      notes.push('Trình duyệt thiếu OfflineAudioContext để trộn âm thanh offline.');
     }
-
-    director.unlock();
-    const audioStream = director.mixer.getCaptureStream();
-    const vStream = canvas.captureStream(30);
-    const hasVideoTrack = vStream.getVideoTracks().length > 0 || wcSupported;
-    const hasAudioTrack = Boolean((audioStream && audioStream.getAudioTracks().length > 0) || typeof OfflineAudioContext !== 'undefined');
 
     const ctx = director.mixer.ctx;
     const baseLatencyMs = ctx && typeof ctx.baseLatency === 'number' ? Number((ctx.baseLatency * 1000).toFixed(2)) : 0;
-
-    const a0 = ctx ? ctx.currentTime : 0;
-    const w0 = performance.now();
-    const pulseAt = director.mixer.emitSyncTestPulse();
-    if (pulseAt > 0) notes.push(`Đã phát xung đồng bộ 1kHz tại audioTime=${pulseAt.toFixed(3)}s.`);
-
-    const frameTs: number[] = [];
-    await new Promise<void>((resolve) => {
-      let count = 0;
-      const step = (ts: number) => {
-        frameTs.push(ts);
-        count++;
-        if (count >= 8 || performance.now() - w0 >= 180) {
-          resolve();
-        } else {
-          requestAnimationFrame(step);
-        }
-      };
-      requestAnimationFrame(step);
-    });
-
-    const w1 = performance.now();
-    const a1 = ctx ? ctx.currentTime : 0;
-    const wallDeltaMs = w1 - w0;
-    const audioDeltaMs = ctx && ctx.state === 'running' ? (a1 - a0) * 1000 : wallDeltaMs;
-    const measuredDriftMs = wcSupported ? 0 : Number(Math.abs(audioDeltaMs - wallDeltaMs).toFixed(2));
-
-    let maxJitter = 0;
-    for (let i = 1; i < frameTs.length; i++) {
-      const gap = frameTs[i] - frameTs[i - 1];
-      maxJitter = Math.max(maxJitter, Math.abs(gap - 16.67));
-    }
-
-    vStream.getTracks().forEach((t) => t.stop());
-
     const status: AvSyncProbeReport['status'] =
-      !hasVideoTrack ? 'UNSUPPORTED' : hasAudioTrack && measuredDriftMs < 45 ? 'SYNC_OK' : 'WARNING';
+      !wcSupported || !probeRes ? 'UNSUPPORTED' : hasOfflineAudio ? 'SYNC_OK' : 'WARNING';
 
     return {
       probeTimestampIso: new Date().toISOString(),
-      hasVideoTrack,
-      hasAudioTrack,
-      audioContextState: ctx?.state || 'suspended',
+      hasVideoTrack: Boolean(wcSupported && probeRes),
+      hasAudioTrack: hasOfflineAudio,
+      audioContextState: ctx?.state || 'unavailable',
       sampleRate: ctx?.sampleRate || 48000,
       baseLatencyMs,
-      measuredDriftMs,
-      frameJitterMs: Number(maxJitter.toFixed(2)),
-      codecSelected: wcSupported ? `WebCodecs (${this.config.codec.toUpperCase()} -> ${this.config.container.toUpperCase()})` : codec.mimeType,
+      measuredDriftMs: 0,
+      frameJitterMs: 0,
+      codecSelected: probeRes
+        ? `WebCodecs Offline (${probeRes.codecString} -> ${probeRes.container.toUpperCase()})`
+        : codec.mimeType,
       status,
       notes,
     };
   }
 
   public dispose() {
-    this.stopKeepAliveAudio();
     this.stopRecording();
-    if (this.combinedStream) {
-      this.combinedStream.getVideoTracks().forEach((t) => t.stop());
-      this.combinedStream = null;
-    }
     this.offlineCanvas = null;
     this.offlineCtx = null;
     this.offlineHudCanvas = null;

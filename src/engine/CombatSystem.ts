@@ -491,7 +491,7 @@ export class CombatSystem {
     f.combatMove = move;
     f.combatMoveAnim = animStyle;
     f.combatMoveTimer = 0;
-    f.combatMoveDuration = Math.max(0.16, move.duration / (wp.attackSpeedMult * 1.24));
+    f.combatMoveDuration = Math.max(0.11, move.duration / (wp.attackSpeedMult * 1.65));
     f.combatMoveHitFired = false;
     f.combatMoveMultiHitCount = 0;
     f.combatMoveComboStep = comboStep;
@@ -500,7 +500,7 @@ export class CombatSystem {
     f.ragdoll.wasLaunched = false;
     f.ragdoll.knockdownTimer = 0;
     f.ragdoll.getUpTimer = 0;
-    f.combatMoveCooldowns[moveId] = move.cooldown;
+    f.combatMoveCooldowns[moveId] = move.cooldown * 0.45;
     f.activeSkillName = `${move.nameVi} (${wp.labelVi})`;
     if (moveId === 'counter_attack') {
       f.dodgeCounterTimer = 0;
@@ -631,7 +631,7 @@ export class CombatSystem {
                     ? 'heavy_attack'
                     : 'light_attack';
     f.rig.root.updateMatrixWorld(true);
-    const tipPos = f.rig.getWeaponTipWorld(new THREE.Vector3());
+    const tipPos = f.rig.getWeaponTipWorld(this._hitZonePos);
     this.callbacks.onWeaponAudio?.(f, wEvent, tipPos, {
       comboStep,
       swingSpeed: wp.attackSpeedMult,
@@ -921,7 +921,7 @@ export class CombatSystem {
     if (caster.cooldowns[idx] > 0 || caster.mp < skill.mpCost) return false;
 
     caster.mp = Math.max(0, caster.mp - skill.mpCost);
-    caster.cooldowns[idx] = skill.cooldown * SkillRegistry.getLevelCooldownScale(skill.skillId);
+    caster.cooldowns[idx] = skill.cooldown * SkillRegistry.getLevelCooldownScale(skill.skillId) * 0.48;
     caster.pendingSkill = skill;
     caster.activeSkillName = skill.name;
     caster.castTimer = 0;
@@ -944,7 +944,7 @@ export class CombatSystem {
     }
 
     caster.rig.root.updateMatrixWorld(true);
-    const castWeaponPos = caster.rig.getWeaponTipWorld(new THREE.Vector3());
+    const castWeaponPos = caster.rig.getWeaponTipWorld(this._hitZonePos);
 
     const anim = skill.animType || 'auto';
     if (skill.slot === 1) {
@@ -1818,7 +1818,7 @@ export class CombatSystem {
           ) {
             const idx = f.combatMoveMultiHitCount++;
             f.rig.root.updateMatrixWorld(true);
-            const tipPos = f.rig.getWeaponTipWorld(new THREE.Vector3());
+            const tipPos = f.rig.getWeaponTipWorld(this._hitZonePos);
             this.callbacks.onWeaponAudio?.(f, idx === 4 ? 'heavy_attack' : 'fast_swing', tipPos, {
               comboStep: idx + 1,
               swingSpeed: 1.45,
@@ -1840,7 +1840,7 @@ export class CombatSystem {
           ) {
             const idx = f.combatMoveMultiHitCount++;
             f.rig.root.updateMatrixWorld(true);
-            const tipPos = f.rig.getWeaponTipWorld(new THREE.Vector3());
+            const tipPos = f.rig.getWeaponTipWorld(this._hitZonePos);
             this.callbacks.onWeaponAudio?.(f, 'heavy_attack', tipPos, {
               comboStep: idx + 1,
               swingSpeed: 1.25,
@@ -2232,8 +2232,8 @@ export class CombatSystem {
         b.knockSlideTimer = 0.42;
         a.hitStunTimer = 0.28;
         b.hitStunTimer = 0.28;
-        a.airCollisionCooldown = 0.65;
-        b.airCollisionCooldown = 0.65;
+        a.airCollisionCooldown = 0.38;
+        b.airCollisionCooldown = 0.38;
 
         const mx = (a.pos.x + b.pos.x) * 0.5;
         const my = (a.pos.y + b.pos.y) * 0.5 + 1.1;

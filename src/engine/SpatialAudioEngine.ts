@@ -1091,15 +1091,16 @@ export class SpatialAudioPool {
       }
     }
 
-    const cellSize = distance < 28 ? 4 : 8;
+    const cellSize = distance < 28 ? 6 : 12;
+    const listenerCellSize = distance < 28 ? 12 : 18;
     const sx = Math.round(worldPos.x / cellSize);
     const sy = Math.round(worldPos.y / 6);
     const sz = Math.round(worldPos.z / cellSize);
-    const lx = Math.round(listenerPos.x / cellSize);
-    const ly = Math.round(listenerPos.y / 6);
-    const lz = Math.round(listenerPos.z / cellSize);
+    const lx = Math.round(listenerPos.x / listenerCellSize);
+    const ly = Math.round(listenerPos.y / 8);
+    const lz = Math.round(listenerPos.z / listenerCellSize);
     const key = `${sx},${sy},${sz}`;
-    const ttlMs = distance < 28 ? 110 : 260;
+    const ttlMs = distance < 28 ? 320 : 520;
 
     const cached = this.occlusionCache.get(key);
     if (
@@ -1119,22 +1120,29 @@ export class SpatialAudioPool {
     const segLenSq = dx * dx + dz * dz;
 
     if (segLenSq > 1 && obstacles.length > 0) {
+      const invSegLenSq = 1 / segLenSq;
       for (let i = 0; i < obstacles.length; i++) {
         const ob = obstacles[i];
         const maxReach = distance + ob.radius;
         if (Math.abs(ob.x - listenerPos.x) > maxReach || Math.abs(ob.z - listenerPos.z) > maxReach) {
           continue;
         }
-        const t = Math.max(0, Math.min(1, ((ob.x - listenerPos.x) * dx + (ob.z - listenerPos.z) * dz) / segLenSq));
-        if (t <= 0.05 || t >= 0.95) continue;
-        const px = listenerPos.x + dx * t;
-        const pz = listenerPos.z + dz * t;
-        const perp = Math.hypot(ob.x - px, ob.z - pz);
-        if (perp < ob.radius * 1.02) {
-          const rayY = listenerPos.y + dy * t;
-          const baseTerrainY = terrainHeightFn ? terrainHeightFn(ob.x, ob.z) : 0;
-          const topY = ob.topY ?? baseTerrainY + ob.height;
+        const rawT = ((ob.x - listenerPos.x) * dx + (ob.z - listenerPos.z) * dz) * invSegLenSq;
+        if (rawT <= 0.05 || rawT >= 0.95) continue;
+        const px = listenerPos.x + dx * rawT;
+        const pz = listenerPos.z + dz * rawT;
+        const ox = ob.x - px;
+        const oz = ob.z - pz;
+        const effRad = ob.radius * 1.02;
+        const perpSq = ox * ox + oz * oz;
+        if (perpSq < effRad * effRad) {
+          const rayY = listenerPos.y + dy * rawT;
+          const topY =
+            ob.topY !== undefined
+              ? ob.topY
+              : (terrainHeightFn ? terrainHeightFn(ob.x, ob.z) : 0) + ob.height;
           if (rayY < topY) {
+            const perp = Math.sqrt(perpSq);
             const depthRatio = Math.min(1, (ob.radius - perp) / Math.max(0.5, ob.radius));
             occ = Math.max(occ, 0.52 + depthRatio * 0.28);
             if (occ >= 0.78) break;
@@ -1144,7 +1152,7 @@ export class SpatialAudioPool {
     }
 
     if (terrainHeightFn && distance > 12) {
-      const samples = distance < 42 && quality !== 'medium' ? [0.28, 0.5, 0.72] : [0.5];
+      const samples = distance < 42 && quality !== 'medium' ? [0.33, 0.66] : [0.5];
       for (let i = 0; i < samples.length; i++) {
         const s = samples[i];
         const mx = listenerPos.x + dx * s;

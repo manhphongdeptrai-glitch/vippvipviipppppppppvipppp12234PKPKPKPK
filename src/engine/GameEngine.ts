@@ -1398,19 +1398,6 @@ export class GameEngine {
     return this.pipeline.renderer.domElement;
   }
 
-  public captureScreenshotDataUrl(): string | null {
-    try {
-      if (this.cameraMode === 'multistream' && this._multiViews.length > 0) {
-        this.pipeline.renderMultiStreamViews(this.scene, this._multiViews);
-      } else {
-        this.pipeline.renderFrame(this.scene, this.camera);
-      }
-      return this.pipeline.renderer.domElement.toDataURL('image/jpeg', 0.92);
-    } catch {
-      return null;
-    }
-  }
-
   public setCameraMode(mode: CameraMode) {
     this.audio.unlock();
     if (this.cameraMode !== mode) {
@@ -2519,7 +2506,7 @@ export class GameEngine {
     const p = this.playerFighter;
     if (!p || p.dead || this.dodgeCooldown > 0 || this.stamina < 10) return;
     this.stamina -= 10;
-    this.dodgeCooldown = 0.32;
+    this.dodgeCooldown = 0.18;
     p.invulnTimer = 0.45;
     p.pendingSkill = null;
     p.combatMove = null;
@@ -2577,10 +2564,10 @@ export class GameEngine {
     this.stamina -= staminaCost;
 
     const specs = [
-      { cd: 0.9, dur: 0.56, inv: 0.68, vy: 17.5, fwd: 34, color: 0x38bdf8, spark: 0x7dd3fc, action: 'frontflip' as const, label: 'Nhào Lộn Tiến', dmgMult: 0, rad: 0, eff: 'none' as const },
-      { cd: 1.3, dur: 0.62, inv: 0.74, vy: 15.5, fwd: -23.5, color: 0xf43f5e, spark: 0xfbbf24, action: 'backflip_kick' as const, label: 'Lộn Ngược Đá Xoáy', dmgMult: 1.55, rad: 5.8, eff: 'airborne' as const },
-      { cd: 1.6, dur: 0.58, inv: 0.72, vy: 11.5, fwd: 47, color: 0xa855f7, spark: 0x34d399, action: 'barrel_roll_slash' as const, label: 'Lăn Xoắn Phá Không', dmgMult: 1.85, rad: 6.2, eff: 'stun' as const },
-      { cd: 2.4, dur: 0.78, inv: 0.9, vy: 23.5, fwd: 28.5, color: 0xf59e0b, spark: 0xfef08a, action: 'triple_sky_flip' as const, label: 'Tam Liên Hoàn Không', dmgMult: 2.45, rad: 8.0, eff: 'stun' as const },
+      { cd: 0.45, dur: 0.48, inv: 0.58, vy: 17.5, fwd: 34, color: 0x38bdf8, spark: 0x7dd3fc, action: 'frontflip' as const, label: 'Nhào Lộn Tiến', dmgMult: 0, rad: 0, eff: 'none' as const },
+      { cd: 0.65, dur: 0.52, inv: 0.62, vy: 15.5, fwd: -23.5, color: 0xf43f5e, spark: 0xfbbf24, action: 'backflip_kick' as const, label: 'Lộn Ngược Đá Xoáy', dmgMult: 1.55, rad: 5.8, eff: 'airborne' as const },
+      { cd: 0.8, dur: 0.5, inv: 0.62, vy: 11.5, fwd: 47, color: 0xa855f7, spark: 0x34d399, action: 'barrel_roll_slash' as const, label: 'Lăn Xoắn Phá Không', dmgMult: 1.85, rad: 6.2, eff: 'stun' as const },
+      { cd: 1.2, dur: 0.64, inv: 0.78, vy: 23.5, fwd: 28.5, color: 0xf59e0b, spark: 0xfef08a, action: 'triple_sky_flip' as const, label: 'Tam Liên Hoàn Không', dmgMult: 2.45, rad: 8.0, eff: 'stun' as const },
     ];
     const spec = specs[idx];
 
@@ -2680,7 +2667,7 @@ export class GameEngine {
     const ok = this.combat.startDynamicCombatMove(p, moveId, nearest ? nearest.pos : null, nextStep, dirOverride);
     if (ok) {
       this.comboStep = nextStep;
-      this.comboResetTimer = 1.25;
+      this.comboResetTimer = 1.45;
       this.activeSkillBanner = null;
       this.activeSkillBannerTimer = 0;
     }
@@ -3295,6 +3282,7 @@ export class GameEngine {
         if (effect === 'armorBreak') fighter.armorBreakTimer = Math.max(fighter.armorBreakTimer, 4.5);
         if (immortalPlayer) {
           fighter.stunTimer = 0;
+          fighter.slowTimer = 0;
         }
         if (effect === 'reverseGravity') {
           const lift = immortalPlayer ? 11.5 : 17.5;
@@ -3769,7 +3757,7 @@ export class GameEngine {
     }
 
     // 1. Silky World-Anchored Camera Director (lockstep dt with simulation to prevent rubber-banding)
-    const camDt = Math.min(Math.max(dt, 0.001), 0.05);
+    const camDt = Math.min(Math.max(dt, 0.001), 0.25);
     if (this.manualOrbitHoldTimer > 0) {
       this.manualOrbitHoldTimer = Math.max(0, this.manualOrbitHoldTimer - camDt);
     }
@@ -4349,6 +4337,14 @@ export class GameEngine {
     const gl = this.pipeline.renderer.getContext() as WebGL2RenderingContext;
     const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
     gl.flush();
+    const scheduleNext = () => {
+      if (this.disposed) return;
+      if (typeof requestAnimationFrame === 'function') {
+        this.frameId = requestAnimationFrame(cb);
+      } else {
+        this.frameId = window.setTimeout(cb, 0);
+      }
+    };
     const poll = () => {
       if (this.disposed) {
         if (sync) gl.deleteSync(sync);
@@ -4356,13 +4352,13 @@ export class GameEngine {
       }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (sync && state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 4);
+        this.frameId = window.setTimeout(poll, 2);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 16);
+        scheduleNext();
       }
     };
-    this.frameId = window.setTimeout(poll, 5);
+    poll();
   }
 
   private stepSimulation(dt: number, realDt: number, elapsed: number) {
@@ -4589,7 +4585,7 @@ export class GameEngine {
                 flipKind = 'forward';
               }
               if (this.triggerAerialFlip(flipKind)) {
-                this.autoFlipCooldown = 5.5 + Math.random() * 4.5;
+                this.autoFlipCooldown = 2.8 + Math.random() * 2.5;
               }
             }
           }
@@ -4813,7 +4809,6 @@ export class GameEngine {
     if (gaitFocus && !gaitFocus.dead && gaitFocus.rig.root.visible) {
       const stepSide = gaitFocus.rig.consumeFootstepSide?.();
       if (stepSide && gaitFocus.grounded && !gaitFocus.movement.isFlying && gaitFocus.movement.speedHoriz > 1.2) {
-        gaitFocus.rig.root.updateMatrixWorld(true);
         const footPos =
           stepSide === 'left'
             ? gaitFocus.rig.getLeftFootWorld?.(this._footPosVec) ?? gaitFocus.pos
@@ -4840,7 +4835,6 @@ export class GameEngine {
       if (f.dead || !f.rig.root.visible || f.id === gaitFocus?.id) continue;
       const stepSide = f.rig.consumeFootstepSide?.();
       if (stepSide && f.grounded && !f.movement.isFlying && f.movement.speedHoriz > 2.2) {
-        f.rig.root.updateMatrixWorld(true);
         const footPos =
           stepSide === 'left'
             ? f.rig.getLeftFootWorld?.(this._footPosVec) ?? f.pos
@@ -5246,6 +5240,11 @@ export class GameEngine {
         const tg = this._targetsCache[t];
         if (tg.dead || tg.team === pr.team) continue;
 
+        const px = pr.mesh.position.x;
+        const pz = pr.mesh.position.z;
+        const broadR = tg.isBoss ? pr.radius + tg.radius * 1.4 + 4.5 : pr.radius + tg.radius;
+        if (Math.abs(px - tg.pos.x) > broadR || Math.abs(pz - tg.pos.z) > broadR) continue;
+
         let matchedZone: BossHitZone | undefined;
         let hit = false;
         if (tg.isBoss && tg.hitboxes) {
@@ -5270,9 +5269,9 @@ export class GameEngine {
           }
         } else {
           const targetAimY = tg.pos.y + 1.4;
-          const dx = pr.mesh.position.x - tg.pos.x;
+          const dx = px - tg.pos.x;
           const dy = pr.mesh.position.y - targetAimY;
-          const dz = pr.mesh.position.z - tg.pos.z;
+          const dz = pz - tg.pos.z;
           const hitR = pr.radius + tg.radius;
           hit = dx * dx + dy * dy + dz * dz < hitR * hitR;
         }
@@ -5566,7 +5565,6 @@ export class GameEngine {
           this.audio.director.mixer.spatial.removePositionalAnchor(`boss_slot_${s}`);
         }
       }
-      this._audioListenerCam.updateMatrixWorld(true);
       this._audioListenerCam.getWorldDirection(this._forward);
       const focusGaitDriven = Boolean(focusNode && !focusNode.dead && focusNode.rig.root.visible);
       try {
@@ -6453,7 +6451,7 @@ export class GameEngine {
             this.applyDamageToAnyTarget(tId, dmg, kDir, kForce, eff, crit, atk, atk.team, false, hitZone, hitWorldPos),
         );
       }
-      if (p.castTimer >= p.pendingSkill.castTime + 0.24) {
+      if (p.castTimer >= p.pendingSkill.castTime + 0.06) {
         p.pendingSkill = null;
       }
     } else {
@@ -6585,6 +6583,9 @@ export class GameEngine {
         ].join('\n');
       },
       getVideoStatus: (): VideoExportStatus => this.videoExport.getStatus(this.audio.director),
+      clearVideoExportLogs: () => {
+        this.videoExport.clearExportLogs();
+      },
       startSyncedRecording: (opts: {
         onProgress?: (status: VideoExportStatus) => void;
         onFinished: (blob: Blob, filename: string, status: VideoExportStatus) => void;

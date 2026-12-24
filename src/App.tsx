@@ -91,16 +91,13 @@ import {
   ActivityLogEntry,
   applyWebThemeToDom,
   CareerStatsState,
-  GameScreenshotItem,
   HallOfFameEntry,
   loadCareerStats,
   loadHallOfFame,
-  loadScreenshots,
   loadWebSettings,
   PATCH_NOTES,
   saveCareerStats,
   saveHallOfFame,
-  saveScreenshots,
   saveWebSettings,
   WebPlatformSettings,
 } from './platform/webPlatformStore';
@@ -436,7 +433,6 @@ function GameAppInner() {
     return bumped;
   });
   const [hallOfFame, setHallOfFame] = useState<HallOfFameEntry[]>(() => loadHallOfFame());
-  const [screenshots, setScreenshots] = useState<GameScreenshotItem[]>(() => loadScreenshots());
   const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>([]);
   const [activityFeedOpen, setActivityFeedOpen] = useState(false);
   const [fpsHistory, setFpsHistory] = useState<number[]>([]);
@@ -897,50 +893,6 @@ function GameAppInner() {
     };
   }, [showToast]);
 
-  const handleCaptureScreenshot = useCallback(
-    (hideHud: boolean) => {
-      const engine = engineRef.current;
-      if (!engine) return;
-      const doSnap = () => {
-        const dataUrl = engine.captureScreenshotDataUrl();
-        if (!dataUrl) {
-          showToast('Không thể chụp ảnh WebGL lúc này.');
-          return;
-        }
-        const item: GameScreenshotItem = {
-          id: `${Date.now()}`,
-          createdAt: Date.now(),
-          dataUrl,
-          heroName: hud.characterName,
-          mapName: hud.mapName,
-          withoutHud: hideHud,
-        };
-        setScreenshots((prev) => {
-          const next = [item, ...prev].slice(0, 12);
-          saveScreenshots(next);
-          return next;
-        });
-        setCareer((prev) => {
-          const next = { ...prev, screenshotsTaken: prev.screenshotsTaken + 1 };
-          saveCareerStats(next);
-          return next;
-        });
-        pushActivity('media', `Đã chụp ảnh Photo Mode (${hud.mapName})`);
-        showToast('Đã chụp ảnh chiến trường! Xem & tải trong Cổng Game → Ảnh Chụp.');
-      };
-      if (hideHud) {
-        setDockCollapsed(true);
-        window.requestAnimationFrame(() => {
-          doSnap();
-          window.setTimeout(() => setDockCollapsed(false), 180);
-        });
-      } else {
-        doSnap();
-      }
-    },
-    [hud.characterName, hud.mapName, pushActivity, showToast],
-  );
-
   // Career stats playtime, FPS sparkline & achievement unlock watcher (ref-backed, zero per-second churn)
   useEffect(() => {
     const flushCareer = (forceSave: boolean) => {
@@ -1078,9 +1030,6 @@ function GameAppInner() {
         e.preventDefault();
         setHubInitialTab(e.code === 'F1' ? 'controls' : 'overview');
         setOpenModal((m) => (m === 'hub' ? 'none' : 'hub'));
-      } else if (e.code === 'F9') {
-        e.preventDefault();
-        handleCaptureScreenshot(false);
       } else if (e.code === 'F11') {
         e.preventDefault();
         void toggleFullscreen();
@@ -1088,7 +1037,7 @@ function GameAppInner() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleCaptureScreenshot, toggleFullscreen, afkOverlayVisible, commandPaletteOpen, authModalOpen, openModal]);
+  }, [toggleFullscreen, afkOverlayVisible, commandPaletteOpen, authModalOpen, openModal]);
 
   useEffect(() => {
     const engine = engineRef.current;
@@ -1138,10 +1087,7 @@ function GameAppInner() {
             return null;
           });
           const url = URL.createObjectURL(blob);
-          const modeNote =
-            status.modeUsed === 'offline_webcodecs'
-              ? `${status.framesEncoded} frames · ${status.targetFps} FPS`
-              : `${status.durationSec}s · ${status.targetFps} FPS`;
+          const modeNote = `${status.framesEncoded} frames · ${status.targetFps} FPS`;
           setExportedVideo({
             url,
             filename,
@@ -1188,15 +1134,9 @@ function GameAppInner() {
       setRecording(true);
       const st = api.getVideoStatus();
       setVideoProgress(st);
-      if (st.modeUsed === 'offline_webcodecs') {
-        showToast(
-          `Đang kết xuất Offline (${st.resolutionLabel} · ${st.targetFps}fps · WebCodecs) — Vui lòng chờ hoàn tất!`,
-        );
-      } else {
-        showToast(
-          `Đang quay dự phòng MediaRecorder (${st.resolutionLabel} · ${st.targetFps}fps · ${st.audioTracks} audio track) — Nhấn Dừng để lưu!`,
-        );
-      }
+      showToast(
+        `Đang kết xuất Offline (${st.resolutionLabel} · ${st.targetFps}fps · WebCodecs) — Vui lòng chờ hoàn tất!`,
+      );
     }
   }, [recording, showToast]);
 
@@ -1690,14 +1630,12 @@ function GameAppInner() {
                   <>
                     <Square className="w-3 h-3 fill-current" />
                     <span className="font-mono-tabular">
-                      {videoProgress?.modeUsed === 'offline_webcodecs'
-                        ? `Xuất ${videoProgress.progressPct}%`
-                        : `Dừng (${formatDuration(recordSeconds)})`}
+                      {`Xuất ${videoProgress?.progressPct ?? 0}%`}
                     </span>
                   </>
                 ) : (
                   <>
-                    <Video className="w-3 h-3" /> Quay Video
+                    <Video className="w-3 h-3" /> Xuất Video
                   </>
                 )}
               </button>
@@ -2158,14 +2096,6 @@ function GameAppInner() {
               >
                 <Search className="w-3.5 h-3.5" />
                 <span>Ctrl+K</span>
-              </button>
-              <button
-                onClick={() => handleCaptureScreenshot(false)}
-                className="p-1.5 rounded-md border border-[#8a7243]/80 bg-[#181410]/95 hover:bg-[#272018] text-sky-300 transition-colors"
-                title={webT.photoBtn}
-                aria-label={webT.photoBtn}
-              >
-                <Camera className="w-4 h-4" />
               </button>
               <button
                 onClick={() => setActivityFeedOpen((v) => !v)}
@@ -3335,7 +3265,6 @@ function GameAppInner() {
           saveState={rpgSave}
           career={career}
           hallOfFame={hallOfFame}
-          screenshots={screenshots}
           settings={webSettings}
           quality={quality}
           isFullscreen={isFullscreen}
@@ -3363,14 +3292,6 @@ function GameAppInner() {
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onRefreshBootstrap={() => void refreshPortalBootstrap()}
           onUserUpdated={(user) => setCurrentUser(user)}
-          onCaptureScreenshot={handleCaptureScreenshot}
-          onDeleteScreenshot={(id) => {
-            setScreenshots((prev) => {
-              const next = prev.filter((s) => s.id !== id);
-              saveScreenshots(next);
-              return next;
-            });
-          }}
           onRecordHallOfFame={() => {
             const entry: HallOfFameEntry = {
               id: `${Date.now()}`,

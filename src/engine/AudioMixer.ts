@@ -217,6 +217,7 @@ export class AudioMixer {
   private readonly _debugCamQuat = new THREE.Quaternion();
   private readonly _debugCamFwd = new THREE.Vector3();
   private readonly _debugCamUp = new THREE.Vector3();
+  private lastVoiceSpatialRefreshMs = 0;
 
   public culledCount = 0;
   public throttledCount = 0;
@@ -1085,7 +1086,10 @@ export class AudioMixer {
   }
 
   private refreshActiveVoiceSpatialParameters() {
-    if (!this.ctx || this.ctx.state === 'closed') return;
+    if (!this.ctx || this.ctx.state === 'closed' || this.activeVoices.length === 0) return;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowPerf - this.lastVoiceSpatialRefreshMs < 33) return;
+    this.lastVoiceSpatialRefreshMs = nowPerf;
     const now = this.ctx.currentTime;
     for (let i = 0; i < this.activeVoices.length; i++) {
       const v = this.activeVoices[i];

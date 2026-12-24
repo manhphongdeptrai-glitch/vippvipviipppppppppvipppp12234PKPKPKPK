@@ -125,16 +125,16 @@ export interface SupermanSkillSpec {
 }
 
 export const SUPERMAN_10_SKILLS: SupermanSkillSpec[] = [
-  { id: 'SUPER_DASH', nameVi: 'Siêu Bứt Tốc', hotkey: '=', category: 'super_speed', cooldownSec: 0.8, descriptionVi: 'Bứt tốc siêu thanh mặt đất & không trung' },
-  { id: 'SKY_ROCKET', nameVi: 'Tiễn Không Vọt Trời', hotkey: 'Space', category: 'super_jump', cooldownSec: 0.7, descriptionVi: 'Phóng vọt thẳng lên tầng mây với sóng xung kích' },
-  { id: 'HYPER_FLIGHT', nameVi: 'Siêu Phi Hành', hotkey: 'X', category: 'free_flight', cooldownSec: 0.3, descriptionVi: 'Bay tự do tốc độ cao định hướng chuẩn xác' },
-  { id: 'FLASH_BLINK', nameVi: 'Thuấn Di Tia Chớp', hotkey: 'P', category: 'teleport_dash', cooldownSec: 0.9, descriptionVi: 'Dịch chuyển lướt chớp 32m không xuyên tường' },
-  { id: 'METEOR_DIVE', nameVi: 'Thiên Thạch Giáng', hotkey: 'O', category: 'meteor_drop', cooldownSec: 1.4, descriptionVi: 'Bổ nhào từ trên cao nổ địa chấn diện rộng' },
-  { id: 'PHANTOM_LEAP', nameVi: 'Ảo Ảnh Đằng Không', hotkey: ',', category: 'parkour_master', cooldownSec: 0.7, descriptionVi: 'Bật nhảy vượt địa hình + vọt không trung' },
-  { id: 'SONIC_EVADE', nameVi: 'Siêu Âm Né Đòn', hotkey: 'Shift', category: 'lightning_dash', cooldownSec: 0.7, descriptionVi: 'Lướt sấm sét né đòn kèm tàn ảnh tốc độ' },
-  { id: 'TURBO_SLIDE', nameVi: 'Siêu Trượt Phản Lực', hotkey: 'Z', category: 'hyper_slide', cooldownSec: 0.6, descriptionVi: 'Trượt tốc độ cao xuyên địa hình dốc' },
-  { id: 'AERIAL_CONTROL', nameVi: 'Khống Chế Không Trung', hotkey: '.', category: 'hover_control', cooldownSec: 0.6, descriptionVi: 'Lơ lửng ổn định, đảo góc 3D & không chiến' },
-  { id: 'GODSPEED_CHARGE', nameVi: 'Thần Tốc Bộc Phát', hotkey: '0', category: 'god_movement', cooldownSec: 2.5, descriptionVi: 'Kích hoạt cực hạn thần tốc + hào quang vàng' },
+  { id: 'SUPER_DASH', nameVi: 'Siêu Bứt Tốc', hotkey: '=', category: 'super_speed', cooldownSec: 0.4, descriptionVi: 'Bứt tốc siêu thanh mặt đất & không trung' },
+  { id: 'SKY_ROCKET', nameVi: 'Tiễn Không Vọt Trời', hotkey: 'Space', category: 'super_jump', cooldownSec: 0.35, descriptionVi: 'Phóng vọt thẳng lên tầng mây với sóng xung kích' },
+  { id: 'HYPER_FLIGHT', nameVi: 'Siêu Phi Hành', hotkey: 'X', category: 'free_flight', cooldownSec: 0.2, descriptionVi: 'Bay tự do tốc độ cao định hướng chuẩn xác' },
+  { id: 'FLASH_BLINK', nameVi: 'Thuấn Di Tia Chớp', hotkey: 'P', category: 'teleport_dash', cooldownSec: 0.45, descriptionVi: 'Dịch chuyển lướt chớp 32m không xuyên tường' },
+  { id: 'METEOR_DIVE', nameVi: 'Thiên Thạch Giáng', hotkey: 'O', category: 'meteor_drop', cooldownSec: 0.7, descriptionVi: 'Bổ nhào từ trên cao nổ địa chấn diện rộng' },
+  { id: 'PHANTOM_LEAP', nameVi: 'Ảo Ảnh Đằng Không', hotkey: ',', category: 'parkour_master', cooldownSec: 0.35, descriptionVi: 'Bật nhảy vượt địa hình + vọt không trung' },
+  { id: 'SONIC_EVADE', nameVi: 'Siêu Âm Né Đòn', hotkey: 'Shift', category: 'lightning_dash', cooldownSec: 0.35, descriptionVi: 'Lướt sấm sét né đòn kèm tàn ảnh tốc độ' },
+  { id: 'TURBO_SLIDE', nameVi: 'Siêu Trượt Phản Lực', hotkey: 'Z', category: 'hyper_slide', cooldownSec: 0.3, descriptionVi: 'Trượt tốc độ cao xuyên địa hình dốc' },
+  { id: 'AERIAL_CONTROL', nameVi: 'Khống Chế Không Trung', hotkey: '.', category: 'hover_control', cooldownSec: 0.3, descriptionVi: 'Lơ lửng ổn định, đảo góc 3D & không chiến' },
+  { id: 'GODSPEED_CHARGE', nameVi: 'Thần Tốc Bộc Phát', hotkey: '0', category: 'god_movement', cooldownSec: 1.25, descriptionVi: 'Kích hoạt cực hạn thần tốc + hào quang vàng' },
 ];
 
 export interface MovementTargetHint {
@@ -333,7 +333,7 @@ export class MovementEngine {
     const cdIdx = skill.categoryIndex;
     if (!ignoreCooldown && state.cooldowns[cdIdx] > 0) return null;
 
-    const cdMult = state.godModeTimer > 0 ? 0.5 : 1.0;
+    const cdMult = state.godModeTimer > 0 ? 0.35 : 0.65;
     state.cooldowns[cdIdx] = skill.cooldown * cdMult;
     state.activeSkillId = skill.id;
     state.activeSkillName = skill.name;
